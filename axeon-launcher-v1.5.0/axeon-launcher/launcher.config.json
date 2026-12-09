@@ -1,0 +1,44 @@
+{
+  "launcherName": "AXEON LAUNCHER",
+  "studioTag": "AVASAN • SEASON 2",
+  "serverName": "AVASAN — AXEON SS2",
+  "serverIp": "projectaxeon.mcsv.me",
+  "serverPort": 25565,
+  "minecraftVersion": "1.20.1",
+  "modLoader": "forge",
+  "modLoaderVersion": "47.4.10",
+  "manifestUrl": "https://github.com/NightTan/Axeon/releases/download/mods-v1/manifest.json",
+  "updateFeedUrl": "",
+  "defaultRamGb": 8,
+  "minRamGb": 2,
+  "maxRamGb": 16,
+  "autoJoinServer": true,
+  "allowOfflineDevLogin": true,
+  "news": [
+    {
+      "date": "2026-12-09",
+      "tag": "AVASAN SS2",
+      "title": "พร้อมเข้าเล่นเซิร์ฟเวอร์ Project Axeon",
+      "body": "ตั้งค่า IP projectaxeon.mcsv.me และ Forge 1.20.1 (47.4.10) ไว้ให้พร้อมแล้ว กดเข้าสู่เกมเพื่อเริ่มเล่นได้ทันที"
+    },
+    {
+      "date": "2026-12-09",
+      "tag": "MODSYNC",
+      "title": "ลงมอดง่ายได้ทั้งลากวางและซิงก์อัตโนมัติ",
+      "body": "ลากไฟล์ .jar มาวางในแท็บมอดแพ็ก หรือใส่ลิงก์ manifest.json จาก GitHub Releases เพื่อให้เพื่อนทุกคนอัปเดตมอดพร้อมกัน"
+    }
+  ],
+  "configVersion": 4,
+  "gameWindowTitle": "Avasan Project",
+  "discordRpc": {
+    "enabled": true,
+    "clientId": "",
+    "largeImageKey": "https://raw.githubusercontent.com/NightTan/Axeon/main/axeon-launcher/src/renderer/assets/logo.png",
+    "largeImageText": "AVASAN — AXEON SS2",
+    "details": "Axeon Studio",
+    "launcherState": "Using Axeon Launcher",
+    "inGameState": "Playing Avasan Project",
+    "buttonLabel": "Discord Axeon",
+    "buttonUrl": ""
+  }
+}
