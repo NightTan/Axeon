@@ -1,0 +1,31 @@
+{
+  "launcherName": "AXEON LAUNCHER",
+  "studioTag": "AVASAN • SEASON 2",
+  "serverName": "AVASAN — AXEON SS2",
+  "serverIp": "play.example.com",
+  "serverPort": 25565,
+  "minecraftVersion": "1.20.1",
+  "modLoader": "forge",
+  "modLoaderVersion": "47.3.0",
+  "manifestUrl": "",
+  "updateFeedUrl": "",
+  "defaultRamGb": 8,
+  "minRamGb": 2,
+  "maxRamGb": 16,
+  "autoJoinServer": true,
+  "allowOfflineDevLogin": true,
+  "news": [
+    {
+      "date": "2026-12-09",
+      "tag": "AVASAN SS2",
+      "title": "ยินดีต้อนรับสู่ Axeon Launcher v1.3",
+      "body": "มาพร้อมธีมและโลโก้ AVASAN — AXEON SS2, ระบบติดตั้ง Forge/Fabric อัตโนมัติ, เข้าเซิร์ฟอัตโนมัติ และอัปเดตตัวแอปผ่าน GitHub Releases"
+    },
+    {
+      "date": "2026-12-09",
+      "tag": "MODSYNC",
+      "title": "ซิงก์มอดอัตโนมัติให้ผู้เล่นทุกคน",
+      "body": "ลากไฟล์ .jar มาลงในแท็บมอดแพ็ก หรือใส่ลิงก์ manifest.json ในหน้าตั้งค่าเพื่อให้ตัวรันเชอร์อัปเดตมอดให้ทุกเครื่องอัตโนมัติ"
+    }
+  ]
+}
