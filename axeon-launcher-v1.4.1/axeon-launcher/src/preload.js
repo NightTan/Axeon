@@ -1,0 +1,32 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('launcherAPI', {
+  getConfig: () => ipcRenderer.invoke('app:get-config'),
+  getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  selectJavaPath: () => ipcRenderer.invoke('dialog:select-java'),
+  openInstanceFolder: () => ipcRenderer.invoke('folder:open-instance'),
+  openModsFolder: () => ipcRenderer.invoke('folder:open-mods'),
+  repairInstance: () => ipcRenderer.invoke('instance:repair'),
+  pingServer: (host, port) => ipcRenderer.invoke('server:ping', { host, port }),
+  loginMicrosoft: () => ipcRenderer.invoke('auth:microsoft'),
+  loginOffline: (username) => ipcRenderer.invoke('auth:offline', username),
+  logout: () => ipcRenderer.invoke('auth:logout'),
+  getAuthState: () => ipcRenderer.invoke('auth:get-state'),
+  syncMods: () => ipcRenderer.invoke('mods:sync'),
+  listLocalMods: () => ipcRenderer.invoke('mods:list-local'),
+  addLocalModsDialog: () => ipcRenderer.invoke('mods:add-dialog'),
+  addLocalModsPaths: (filePaths) => ipcRenderer.invoke('mods:add-paths', filePaths),
+  toggleMod: (fileName) => ipcRenderer.invoke('mods:toggle', fileName),
+  deleteMod: (fileName) => ipcRenderer.invoke('mods:delete', fileName),
+  launchGame: () => ipcRenderer.invoke('game:launch'),
+  checkAppUpdate: () => ipcRenderer.invoke('updater:check'),
+  installAppUpdate: () => ipcRenderer.invoke('updater:install'),
+  minimizeWindow: () => ipcRenderer.send('window:minimize'),
+  closeWindow: () => ipcRenderer.send('window:close'),
+  onLog: (cb) => ipcRenderer.on('launcher:log', (_e, msg) => cb(msg)),
+  onProgress: (cb) => ipcRenderer.on('launcher:progress', (_e, data) => cb(data)),
+  onGameState: (cb) => ipcRenderer.on('launcher:game-state', (_e, state) => cb(state)),
+  onUpdateStatus: (cb) => ipcRenderer.on('updater:status', (_e, payload) => cb(payload))
+});
