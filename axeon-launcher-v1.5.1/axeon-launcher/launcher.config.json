@@ -1,0 +1,31 @@
+{
+  "launcherName": "AXEON LAUNCHER",
+  "studioTag": "AVASAN • SEASON 2",
+  "serverName": "AVASAN — AXEON SS2",
+  "serverIp": "projectaxeon.mcsv.me",
+  "serverPort": 25565,
+  "minecraftVersion": "1.20.1",
+  "modLoader": "forge",
+  "modLoaderVersion": "47.4.10",
+  "manifestUrl": "https://github.com/NightTan/Axeon/releases/download/mods-v1/manifest.json",
+  "updateFeedUrl": "",
+  "defaultRamGb": 8,
+  "minRamGb": 2,
+  "maxRamGb": 16,
+  "autoJoinServer": true,
+  "allowOfflineDevLogin": true,
+  "news": [],
+  "configVersion": 5,
+  "gameWindowTitle": "Avasan Project",
+  "discordRpc": {
+    "enabled": true,
+    "clientId": "",
+    "largeImageKey": "https://raw.githubusercontent.com/NightTan/Axeon/main/axeon-launcher/src/renderer/assets/logo.png",
+    "largeImageText": "AVASAN — AXEON SS2",
+    "details": "Axeon Studio",
+    "launcherState": "Using Axeon Launcher",
+    "inGameState": "Playing Avasan Project",
+    "buttonLabel": "Discord Axeon",
+    "buttonUrl": ""
+  }
+}
