@@ -50,7 +50,10 @@ jobs:
         working-directory: ${{ steps.find-pkg.outputs.dir }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --publish always
+        run: |
+          npm pkg set repository="https://github.com/${{ github.repository }}"
+          npm pkg set author="${{ github.repository_owner }}"
+          npx electron-builder --win --publish always
 
       - name: Upload .exe artifact (backup download)
         uses: actions/upload-artifact@v4
