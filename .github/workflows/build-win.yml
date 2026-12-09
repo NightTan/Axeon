@@ -1,0 +1,39 @@
+name: Build Windows Launcher (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build & Publish Windows .exe to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always
+
+      - name: Upload .exe artifact (backup download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-launcher-exe
+          path: |
+            dist/*.exe
+            dist/latest.yml
+            dist/*.blockmap
