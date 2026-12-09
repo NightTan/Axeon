@@ -21,10 +21,33 @@ jobs:
         with:
           node-version: 20
 
+      - name: Locate or extract project folder
+        id: find-pkg
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem -Recurse -Filter "package.json" | Select-Object -First 1
+          if (-not $pkg) {
+            $zip = Get-ChildItem -Recurse -Filter "*.zip" | Select-Object -First 1
+            if ($zip) {
+              Write-Host "Extracting $($zip.FullName)..."
+              Expand-Archive -Path $zip.FullName -DestinationPath "./extracted" -Force
+              $pkg = Get-ChildItem -Path "./extracted" -Recurse -Filter "package.json" | Select-Object -First 1
+            }
+          }
+          if (-not $pkg) {
+            Write-Error "ไม่พบ package.json หรือไฟล์ .zip กรุณาอัปโหลด custom-mc-launcher.zip ขึ้นแท็บ Code ก่อน"
+            exit 1
+          }
+          $dir = $pkg.DirectoryName
+          Write-Host "Found project at: $dir"
+          "dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Install dependencies
+        working-directory: ${{ steps.find-pkg.outputs.dir }}
         run: npm install
 
       - name: Build & Publish Windows .exe to GitHub Releases
+        working-directory: ${{ steps.find-pkg.outputs.dir }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx electron-builder --win --publish always
@@ -34,6 +57,6 @@ jobs:
         with:
           name: windows-launcher-exe
           path: |
-            dist/*.exe
-            dist/latest.yml
-            dist/*.blockmap
+            ${{ steps.find-pkg.outputs.dir }}/dist/*.exe
+            ${{ steps.find-pkg.outputs.dir }}/dist/latest.yml
+            ${{ steps.find-pkg.outputs.dir }}/dist/*.blockmap
