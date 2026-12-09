@@ -4,11 +4,17 @@ const fs = require('fs');
 const path = require('path');
 
 function parseArgs(argv) {
-  const args = { dir: './pack', baseUrl: 'https://cdn.example.com/pack', out: './manifest.json' };
+  const args = {
+    dir: './pack',
+    baseUrl: 'https://github.com/NightTan/Axeon/releases/download/mods-v1',
+    out: './manifest.json',
+    flatUrl: false
+  };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--dir' && argv[i + 1]) args.dir = argv[++i];
     else if (argv[i] === '--base-url' && argv[i + 1]) args.baseUrl = argv[++i];
     else if (argv[i] === '--out' && argv[i + 1]) args.out = argv[++i];
+    else if (argv[i] === '--flat-url') args.flatUrl = true;
   }
   return args;
 }
@@ -26,14 +32,14 @@ function walkFiles(rootDir, currentDir = rootDir, list = []) {
       walkFiles(rootDir, full, list);
     } else {
       const rel = path.relative(rootDir, full).replace(/\\/g, '/');
-      list.push({ full, rel });
+      list.push({ full, rel, name: entry.name });
     }
   }
   return list;
 }
 
 function main() {
-  const { dir, baseUrl, out } = parseArgs(process.argv);
+  const { dir, baseUrl, out, flatUrl } = parseArgs(process.argv);
   const absDir = path.resolve(dir);
   if (!fs.existsSync(absDir)) {
     console.error(`ไม่พบโฟลเดอร์: ${absDir}`);
@@ -42,11 +48,13 @@ function main() {
 
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const entries = walkFiles(absDir);
-  const files = entries.map(({ full, rel }) => ({
+  const files = entries.map(({ full, rel, name }) => ({
     path: rel,
     sha256: sha256(full),
     size: fs.statSync(full).size,
-    url: `${cleanBase}/${rel.split('/').map(encodeURIComponent).join('/')}`
+    url: flatUrl
+      ? `${cleanBase}/${encodeURIComponent(name)}`
+      : `${cleanBase}/${rel.split('/').map(encodeURIComponent).join('/')}`
   }));
 
   const manifest = {
