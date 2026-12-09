@@ -1,0 +1,473 @@
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { autoUpdater } = require('electron-updater');
+const { Client, Authenticator } = require('minecraft-launcher-core');
+const { Auth } = require('msmc');
+const { syncFromManifest } = require('./modSync');
+const { prepareModLoader } = require('./loaderInstaller');
+const { pingMinecraftServer } = require('./serverPing');
+
+let mainWindow = null;
+let currentAuth = null;
+let isLaunching = false;
+
+const CONFIG_PATH = path.join(__dirname, '..', 'launcher.config.json');
+
+function loadAppConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  } catch (_) {
+    return {
+      launcherName: 'RIFT LAUNCHER',
+      studioTag: 'MODDED SERVER EDITION',
+      serverName: 'My Modded Server',
+      serverIp: 'play.example.com',
+      serverPort: 25565,
+      minecraftVersion: '1.20.1',
+      modLoader: 'forge',
+      modLoaderVersion: '47.3.0',
+      manifestUrl: '',
+      updateFeedUrl: '',
+      defaultRamGb: 8,
+      minRamGb: 2,
+      maxRamGb: 16,
+      autoJoinServer: true,
+      allowOfflineDevLogin: true,
+      news: []
+    };
+  }
+}
+
+function getSettingsPath() {
+  return path.join(app.getPath('userData'), 'launcher-settings.json');
+}
+
+function getDefaultInstanceDir() {
+  return path.join(app.getPath('userData'), 'instance');
+}
+
+function loadSettings() {
+  const cfg = loadAppConfig();
+  const defaults = {
+    ramGb: cfg.defaultRamGb || 8,
+    javaPath: '',
+    instanceDir: getDefaultInstanceDir(),
+    manifestUrl: cfg.manifestUrl || '',
+    serverIp: cfg.serverIp || '',
+    serverPort: cfg.serverPort || 25565,
+    minecraftVersion: cfg.minecraftVersion || '1.20.1',
+    modLoader: cfg.modLoader || 'forge',
+    modLoaderVersion: cfg.modLoaderVersion || 'latest',
+    autoSyncBeforeLaunch: true,
+    autoJoinServer: cfg.autoJoinServer !== false
+  };
+  try {
+    const saved = JSON.parse(fs.readFileSync(getSettingsPath(), 'utf8'));
+    return { ...defaults, ...saved };
+  } catch (_) {
+    return defaults;
+  }
+}
+
+function saveSettings(next) {
+  const merged = { ...loadSettings(), ...next };
+  fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
+  fs.writeFileSync(getSettingsPath(), JSON.stringify(merged, null, 2), 'utf8');
+  return merged;
+}
+
+function sendLog(message) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('launcher:log', String(message));
+  }
+}
+
+function sendProgress(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('launcher:progress', payload);
+  }
+}
+
+function sendGameState(state) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('launcher:game-state', state);
+  }
+}
+
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function setupAutoUpdater() {
+  const cfg = loadAppConfig();
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  if (cfg.updateFeedUrl && cfg.updateFeedUrl.trim()) {
+    autoUpdater.setFeedURL({
+      provider: 'generic',
+      url: cfg.updateFeedUrl.trim()
+    });
+  }
+
+  autoUpdater.on('checking-for-update', () => {
+    sendLog('[Updater] กำลังเช็คอัปเดตตัวรันเชอร์...');
+    sendUpdateStatus({ state: 'checking', message: 'กำลังเช็คอัปเดตตัวแอป...' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendLog(`[Updater] พบเวอร์ชันใหม่ v${info.version} กำลังดาวน์โหลด...`);
+    sendUpdateStatus({
+      state: 'downloading',
+      version: info.version,
+      percent: 0,
+      message: `พบอัปเดตใหม่ v${info.version} กำลังดาวน์โหลดอัตโนมัติ...`
+    });
+  });
+
+  autoUpdater.on('download-progress', (p) => {
+    const pct = Math.round(p.percent || 0);
+    sendUpdateStatus({
+      state: 'downloading',
+      percent: pct,
+      message: `กำลังดาวน์โหลดอัปเดตตัวแอป... ${pct}%`
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendLog(`[Updater] ดาวน์โหลด v${info.version} เสร็จแล้ว พร้อมติดตั้ง`);
+    sendUpdateStatus({
+      state: 'ready',
+      version: info.version,
+      percent: 100,
+      message: `อัปเดต v${info.version} พร้อมติดตั้งแล้ว`
+    });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({ state: 'latest', message: 'ตัวรันเชอร์เป็นเวอร์ชันล่าสุดแล้ว' });
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendLog(`[Updater] ข้ามการเช็คอัปเดต (${err?.message || err})`);
+    sendUpdateStatus({ state: 'idle' });
+  });
+
+  if (app.isPackaged) {
+    setTimeout(() => {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }, 2500);
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1120,
+    height: 690,
+    minWidth: 980,
+    minHeight: 620,
+    frame: false,
+    backgroundColor: '#060811',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  setupAutoUpdater();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+ipcMain.on('window:minimize', () => mainWindow?.minimize());
+ipcMain.on('window:close', () => mainWindow?.close());
+
+ipcMain.handle('app:get-config', () => loadAppConfig());
+ipcMain.handle('app:get-version', () => app.getVersion());
+ipcMain.handle('settings:get', () => loadSettings());
+ipcMain.handle('settings:save', (_e, data) => saveSettings(data));
+
+ipcMain.handle('updater:check', async () => {
+  if (!app.isPackaged) {
+    return { ok: false, message: 'โหมดทดสอบยังไม่ได้แพ็กเป็น .exe (อัปขึ้น GitHub Actions หรือรัน build-exe.bat ก่อน)' };
+  }
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('updater:install', () => {
+  autoUpdater.quitAndInstall(false, true);
+});
+
+ipcMain.handle('dialog:select-java', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'เลือกไฟล์ java.exe หรือ javaw.exe',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Java Executable', extensions: ['exe'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle('folder:open-instance', async () => {
+  const settings = loadSettings();
+  fs.mkdirSync(settings.instanceDir, { recursive: true });
+  await shell.openPath(settings.instanceDir);
+  return true;
+});
+
+ipcMain.handle('folder:open-mods', async () => {
+  const settings = loadSettings();
+  const modsDir = path.join(settings.instanceDir, 'mods');
+  fs.mkdirSync(modsDir, { recursive: true });
+  await shell.openPath(modsDir);
+  return true;
+});
+
+ipcMain.handle('server:ping', async (_e, { host, port }) => {
+  return pingMinecraftServer(host, port);
+});
+
+ipcMain.handle('auth:get-state', () => {
+  if (!currentAuth) return null;
+  return { name: currentAuth.name, uuid: currentAuth.uuid, type: currentAuth.type };
+});
+
+ipcMain.handle('auth:microsoft', async () => {
+  try {
+    sendLog('[Auth] กำลังเปิดหน้าต่างล็อกอิน Microsoft...');
+    const authManager = new Auth('select_account');
+    const xboxManager = await authManager.launch('electron');
+    const token = await xboxManager.getMinecraft();
+    const mclc = token.mclc();
+    currentAuth = { type: 'microsoft', name: mclc.name, uuid: mclc.uuid, mclc };
+    sendLog(`[Auth] เข้าสู่ระบบสำเร็จ: ${currentAuth.name} (Microsoft)`);
+    return { ok: true, profile: { name: currentAuth.name, uuid: currentAuth.uuid, type: 'microsoft' } };
+  } catch (err) {
+    sendLog(`[Auth Error] ${err.message || err}`);
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('auth:offline', async (_e, username) => {
+  const cfg = loadAppConfig();
+  if (!cfg.allowOfflineDevLogin) {
+    return { ok: false, error: 'ปิดการใช้งานโหมดออฟไลน์ไว้ใน launcher.config.json' };
+  }
+  const cleanName = String(username || '').trim().replace(/[^a-zA-Z0-9_]/g, '').slice(0, 16);
+  if (cleanName.length < 3) {
+    return { ok: false, error: 'ชื่อผู้เล่นต้องมีอย่างน้อย 3 ตัวอักษร (A-Z, 0-9, _)' };
+  }
+  const mclc = await Authenticator.getAuth(cleanName);
+  currentAuth = { type: 'offline', name: mclc.name, uuid: mclc.uuid, mclc };
+  sendLog(`[Auth] เข้าสู่ระบบโหมดทดสอบ (Offline): ${currentAuth.name}`);
+  return { ok: true, profile: { name: currentAuth.name, uuid: currentAuth.uuid, type: 'offline' } };
+});
+
+ipcMain.handle('auth:logout', () => {
+  currentAuth = null;
+  sendLog('[Auth] ออกจากระบบแล้ว');
+  return true;
+});
+
+function copyModFiles(filePaths) {
+  const settings = loadSettings();
+  const modsDir = path.join(settings.instanceDir, 'mods');
+  fs.mkdirSync(modsDir, { recursive: true });
+  let added = 0;
+  for (const src of filePaths || []) {
+    if (!src || !src.toLowerCase().endsWith('.jar')) continue;
+    if (!fs.existsSync(src)) continue;
+    const dest = path.join(modsDir, path.basename(src));
+    fs.copyFileSync(src, dest);
+    added++;
+    sendLog(`[Mods] เพิ่มมอดในเครื่อง: ${path.basename(src)}`);
+  }
+  return added;
+}
+
+ipcMain.handle('mods:add-dialog', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'เลือกไฟล์มอด (.jar)',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Minecraft Mods (.jar)', extensions: ['jar'] }]
+  });
+  if (result.canceled || !result.filePaths.length) return { added: 0 };
+  return { added: copyModFiles(result.filePaths) };
+});
+
+ipcMain.handle('mods:add-paths', async (_e, filePaths) => {
+  return { added: copyModFiles(filePaths) };
+});
+
+ipcMain.handle('mods:toggle', (_e, fileName) => {
+  const settings = loadSettings();
+  const modsDir = path.join(settings.instanceDir, 'mods');
+  const full = path.join(modsDir, path.basename(fileName));
+  if (!fs.existsSync(full)) return { ok: false };
+  const next = full.endsWith('.disabled') ? full.slice(0, -9) : `${full}.disabled`;
+  fs.renameSync(full, next);
+  sendLog(`[Mods] เปลี่ยนสถานะมอด: ${path.basename(next)}`);
+  return { ok: true };
+});
+
+ipcMain.handle('mods:delete', (_e, fileName) => {
+  const settings = loadSettings();
+  const modsDir = path.join(settings.instanceDir, 'mods');
+  const full = path.join(modsDir, path.basename(fileName));
+  if (!fs.existsSync(full)) return { ok: false };
+  fs.unlinkSync(full);
+  sendLog(`[Mods] ลบมอด: ${path.basename(full)}`);
+  return { ok: true };
+});
+
+ipcMain.handle('mods:list-local', () => {
+  const settings = loadSettings();
+  const modsDir = path.join(settings.instanceDir, 'mods');
+  if (!fs.existsSync(modsDir)) return [];
+  return fs
+    .readdirSync(modsDir)
+    .filter((f) => f.endsWith('.jar') || f.endsWith('.jar.disabled'))
+    .sort((a, b) => a.localeCompare(b))
+    .map((name) => {
+      const stat = fs.statSync(path.join(modsDir, name));
+      return {
+        name,
+        sizeMb: Number((stat.size / (1024 * 1024)).toFixed(2)),
+        enabled: name.endsWith('.jar')
+      };
+    });
+});
+
+ipcMain.handle('mods:sync', async () => {
+  const settings = loadSettings();
+  fs.mkdirSync(settings.instanceDir, { recursive: true });
+  try {
+    const res = await syncFromManifest({
+      manifestUrl: settings.manifestUrl,
+      instanceDir: settings.instanceDir,
+      onProgress: sendProgress,
+      onLog: sendLog
+    });
+    return { ok: true, ...res };
+  } catch (err) {
+    sendLog(`[ModSync Error] ${err.message}`);
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('game:launch', async () => {
+  if (isLaunching) return { ok: false, error: 'กำลังเปิดเกมอยู่แล้ว' };
+  if (!currentAuth) return { ok: false, error: 'กรุณาเข้าสู่ระบบก่อนเริ่มเกม' };
+
+  const settings = loadSettings();
+  fs.mkdirSync(settings.instanceDir, { recursive: true });
+
+  isLaunching = true;
+  sendGameState('preparing');
+
+  try {
+    if (settings.autoSyncBeforeLaunch && settings.manifestUrl) {
+      await syncFromManifest({
+        manifestUrl: settings.manifestUrl,
+        instanceDir: settings.instanceDir,
+        onProgress: sendProgress,
+        onLog: sendLog
+      });
+    }
+
+    const loaderInfo = await prepareModLoader({
+      modLoader: settings.modLoader,
+      mcVersion: settings.minecraftVersion,
+      loaderVersion: settings.modLoaderVersion,
+      instanceDir: settings.instanceDir,
+      onLog: sendLog,
+      onProgress: sendProgress
+    });
+
+    sendProgress({ stage: 'launch', percent: 15, text: 'กำลังเตรียมไฟล์เกม Minecraft...' });
+    sendLog(`[Launch] เริ่มเปิด Minecraft ${settings.minecraftVersion} (${settings.modLoader}) RAM: ${settings.ramGb} GB`);
+
+    const launcher = new Client();
+    const versionObj = {
+      number: settings.minecraftVersion,
+      type: 'release'
+    };
+    if (loaderInfo.customVersion) {
+      versionObj.custom = loaderInfo.customVersion;
+    }
+
+    const launchOpts = {
+      authorization: currentAuth.mclc,
+      root: settings.instanceDir,
+      version: versionObj,
+      memory: {
+        max: `${settings.ramGb}G`,
+        min: '2G'
+      }
+    };
+
+    if (loaderInfo.forgeInstallerPath) {
+      launchOpts.forge = loaderInfo.forgeInstallerPath;
+    }
+    if (settings.javaPath && fs.existsSync(settings.javaPath)) {
+      launchOpts.javaPath = settings.javaPath;
+    }
+    if (settings.autoJoinServer && settings.serverIp) {
+      launchOpts.quickPlay = {
+        type: 'multiplayer',
+        identifier: `${settings.serverIp}:${settings.serverPort || 25565}`
+      };
+    }
+
+    launcher.on('debug', (e) => sendLog(`[Debug] ${e}`));
+    launcher.on('data', (e) => {
+      sendLog(e.toString().trim());
+      sendGameState('running');
+    });
+    launcher.on('progress', (e) => {
+      const pct = e.total > 0 ? Math.round((e.task / e.total) * 100) : 0;
+      sendProgress({
+        stage: 'download',
+        percent: pct,
+        text: `กำลังดาวน์โหลด ${e.type}: ${e.task}/${e.total}`
+      });
+    });
+    launcher.on('close', (code) => {
+      isLaunching = false;
+      sendGameState('idle');
+      sendProgress({ stage: 'idle', percent: 0, text: 'พร้อมเข้าเล่น' });
+      sendLog(`[Launch] ปิดตัวเกมแล้ว (exit code: ${code})`);
+    });
+
+    await launcher.launch(launchOpts);
+    return { ok: true };
+  } catch (err) {
+    isLaunching = false;
+    sendGameState('idle');
+    sendProgress({ stage: 'idle', percent: 0, text: 'เกิดข้อผิดพลาด (ดูในแท็บคอนโซล)' });
+    sendLog(`[Launch Error] ${err.message || err}`);
+    return { ok: false, error: String(err.message || err) };
+  }
+});

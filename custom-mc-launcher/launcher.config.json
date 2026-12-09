@@ -1,0 +1,31 @@
+{
+  "launcherName": "Axeon LAUNCHER",
+  "studioTag": "Axeon Studio",
+  "serverName": "Avasan Project",
+  "serverIp": "projectaxeon.mcsv.me",
+  "serverPort": 25565,
+  "minecraftVersion": "1.20.1",
+  "modLoader": "forge",
+  "modLoaderVersion": "47.10.0",
+  "manifestUrl": "",
+  "updateFeedUrl": "",
+  "defaultRamGb": 8,
+  "minRamGb": 2,
+  "maxRamGb": 32,
+  "autoJoinServer": true,
+  "allowOfflineDevLogin": true,
+  "news": [
+    {
+      "date": "2026-12-09",
+      "tag": "AUTO-JOIN",
+      "title": "กดเข้าเกมแล้วเชื่อมต่อเข้าเซิร์ฟอัตโนมัติ",
+      "body": "เปิดใช้งาน Quick Play ไว้เป็นค่าเริ่มต้น พร้อมระบบอัปเดตตัวแอปและมอดอัตโนมัติผ่าน GitHub Releases"
+    },
+    {
+      "date": "2026-12-09",
+      "tag": "LOADER",
+      "title": "ติดตั้ง Forge / Fabric อัตโนมัติ",
+      "body": "เลือก Mod Loader และเวอร์ชันในหน้าตั้งค่า ตัวรันเชอร์จะดาวน์โหลดและเตรียมตัวรันให้อัตโนมัติก่อนเข้าเกม"
+    }
+  ]
+}
