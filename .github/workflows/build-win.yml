@@ -1,4 +1,4 @@
-name: Build Windows Launcher (.exe)
+name: Build Launcher (Windows .exe & macOS .dmg)
 
 on:
   workflow_dispatch:
@@ -21,25 +21,31 @@ jobs:
         with:
           node-version: 20
 
-      - name: Locate or extract project folder
+      - name: Locate or extract latest project folder
         id: find-pkg
         shell: pwsh
         run: |
-          $pkg = Get-ChildItem -Recurse -Filter "package.json" | Select-Object -First 1
-          if (-not $pkg) {
-            $zip = Get-ChildItem -Recurse -Filter "*.zip" | Select-Object -First 1
-            if ($zip) {
-              Write-Host "Extracting $($zip.FullName)..."
-              Expand-Archive -Path $zip.FullName -DestinationPath "./extracted" -Force
-              $pkg = Get-ChildItem -Path "./extracted" -Recurse -Filter "package.json" | Select-Object -First 1
-            }
+          $zips = Get-ChildItem -Recurse -Filter "*.zip"
+          $idx = 0
+          foreach ($z in $zips) {
+            $dest = "./extracted_$idx"
+            Write-Host "Extracting $($z.FullName) to $dest..."
+            Expand-Archive -Path $z.FullName -DestinationPath $dest -Force
+            $idx++
           }
-          if (-not $pkg) {
-            Write-Error "ไม่พบ package.json หรือไฟล์ .zip กรุณาอัปโหลด custom-mc-launcher.zip ขึ้นแท็บ Code ก่อน"
+          $pkgs = Get-ChildItem -Recurse -Filter "package.json" | Where-Object { $_.FullName -notmatch 'node_modules' }
+          if (-not $pkgs) {
+            Write-Error "ไม่พบ package.json หรือไฟล์ .zip ใน Repository"
             exit 1
           }
-          $dir = $pkg.DirectoryName
-          Write-Host "Found project at: $dir"
+          $best = $pkgs | ForEach-Object {
+            $json = Get-Content $_.FullName -Raw | ConvertFrom-Json
+            $ver = [version]($json.version -replace '[^0-9\.]', '')
+            [PSCustomObject]@{ File = $_; Version = $ver }
+          } | Sort-Object Version -Descending | Select-Object -First 1
+
+          $dir = $best.File.DirectoryName
+          Write-Host "Selected project v$($best.Version) at: $dir"
           "dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Install dependencies
@@ -58,8 +64,89 @@ jobs:
       - name: Upload .exe artifact (backup download)
         uses: actions/upload-artifact@v4
         with:
-          name: windows-launcher-exe
+          name: axeon-launcher-windows
           path: |
             ${{ steps.find-pkg.outputs.dir }}/dist/*.exe
             ${{ steps.find-pkg.outputs.dir }}/dist/latest.yml
             ${{ steps.find-pkg.outputs.dir }}/dist/*.blockmap
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Locate or extract latest project folder
+        id: find-pkg
+        shell: bash
+        run: |
+          idx=0
+          while IFS= read -r -d '' z; do
+            dest="./extracted_${idx}"
+            echo "Extracting $z to $dest..."
+            unzip -oq "$z" -d "$dest"
+            idx=$((idx + 1))
+          done < <(find . -maxdepth 4 -name "*.zip" -print0)
+
+          DIR=$(node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const found = [];
+            function walk(d, depth) {
+              if (depth > 6) return;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                if (e.name === "node_modules" || e.name === ".git") continue;
+                const full = path.join(d, e.name);
+                if (e.isDirectory()) walk(full, depth + 1);
+                else if (e.name === "package.json") {
+                  try {
+                    const j = JSON.parse(fs.readFileSync(full, "utf8"));
+                    if (j.name === "axeon-launcher" || (j.build && j.version)) {
+                      const parts = String(j.version || "0.0.0").replace(/[^0-9.]/g, "").split(".").map(Number);
+                      found.push({ dir: path.dirname(full), ver: j.version, parts });
+                    }
+                  } catch (_) {}
+                }
+              }
+            }
+            walk(".", 0);
+            found.sort((a, b) => {
+              for (let i = 0; i < 3; i++) {
+                const diff = (b.parts[i] || 0) - (a.parts[i] || 0);
+                if (diff !== 0) return diff;
+              }
+              return 0;
+            });
+            if (!found.length) process.exit(1);
+            console.log(found[0].dir);
+          ')
+          echo "Selected project at: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        working-directory: ${{ steps.find-pkg.outputs.dir }}
+        run: npm install
+
+      - name: Build & Publish macOS .dmg to GitHub Releases
+        working-directory: ${{ steps.find-pkg.outputs.dir }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          npm pkg set repository="https://github.com/${{ github.repository }}"
+          npm pkg set author="${{ github.repository_owner }}"
+          npx electron-builder --mac --publish always
+
+      - name: Upload .dmg artifact (backup download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: axeon-launcher-macos
+          path: |
+            ${{ steps.find-pkg.outputs.dir }}/dist/*.dmg
+            ${{ steps.find-pkg.outputs.dir }}/dist/*mac*.zip
+            ${{ steps.find-pkg.outputs.dir }}/dist/latest-mac.yml
