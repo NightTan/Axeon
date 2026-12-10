@@ -1,0 +1,45 @@
+{
+  "launcherName": "AXEON LAUNCHER",
+  "studioTag": "AVASAN • SEASON 2",
+  "serverName": "AVASAN — AXEON SS2",
+  "serverIp": "projectaxeon.mcsv.me",
+  "serverPort": 25565,
+  "minecraftVersion": "1.20.1",
+  "modLoader": "forge",
+  "modLoaderVersion": "47.4.10",
+  "manifestUrl": "https://github.com/NightTan/Axeon/releases/download/mods-v1/manifest.json",
+  "updateFeedUrl": "",
+  "defaultRamGb": 8,
+  "minRamGb": 2,
+  "maxRamGb": 16,
+  "autoJoinServer": true,
+  "allowOfflineDevLogin": true,
+  "news": [],
+  "configVersion": 6,
+  "gameWindowTitle": "Avasan Project",
+  "discordRpc": {
+    "enabled": true,
+    "clientId": "",
+    "largeImageKey": "https://raw.githubusercontent.com/NightTan/Axeon/main/axeon-launcher/src/renderer/assets/logo.png",
+    "largeImageText": "AVASAN — AXEON SS2",
+    "details": "Axeon Studio",
+    "launcherState": "Using Axeon Launcher",
+    "inGameState": "Playing Avasan Project",
+    "buttonLabel": "Discord Axeon",
+    "buttonUrl": ""
+  },
+  "seasonLabel": "ซีซั่น 2 • AVASAN PROJECT",
+  "nextEvent": {
+    "enabled": true,
+    "label": "อีเวนต์ถัดไป",
+    "title": "บอสโลก: Axeon Warden",
+    "location": "วันนี้ 21:00 น. • โซน Spawn",
+    "dailyHour": 21,
+    "dailyMinute": 0
+  },
+  "quickLinks": {
+    "discordUrl": "",
+    "websiteUrl": "https://github.com/NightTan/Axeon",
+    "rulesText": "กฎเซิร์ฟเวอร์ AVASAN — AXEON SS2:\n1. ห้ามใช้โปรแกรมช่วยเล่น (Hack/X-Ray)\n2. เคารพผู้เล่นอื่นและแอดมิน\n3. ห้ามป่วนหรือทำลายสิ่งก่อสร้างของผู้อื่น"
+  }
+}
