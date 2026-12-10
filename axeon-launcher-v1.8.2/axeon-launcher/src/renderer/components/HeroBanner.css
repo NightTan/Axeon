@@ -1,0 +1,101 @@
+/* Component: HeroBanner */
+.hero-banner {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: linear-gradient(125deg, #0E1B22 0%, #111A21 55%, #0D1A1F 100%);
+  padding: 20px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.hero-glow-wave {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(420px 180px at 14% 25%, rgba(45, 212, 191, 0.16), transparent 65%),
+    radial-gradient(360px 180px at 88% 75%, rgba(251, 191, 36, 0.11), transparent 65%),
+    repeating-linear-gradient(90deg, rgba(45, 212, 191, 0.03) 0 18px, transparent 18px 22px);
+  pointer-events: none;
+  animation: heroBreath 8s ease-in-out infinite alternate;
+}
+@keyframes heroBreath {
+  0% { opacity: 0.75; }
+  100% { opacity: 1; }
+}
+
+.hero-left { position: relative; z-index: 2; display: flex; align-items: center; gap: 18px; }
+.hero-emblem {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  padding: 3px;
+  background: linear-gradient(135deg, var(--accent), #38bdf8);
+  box-shadow: 0 0 28px rgba(45, 212, 191, 0.26);
+  flex-shrink: 0;
+}
+.hero-emblem img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: var(--bg); }
+.hero-ss-badge {
+  position: absolute;
+  bottom: -3px;
+  right: -3px;
+  background: var(--bg);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+}
+
+.hero-season { font-size: 11.5px; font-weight: 600; color: var(--accent); margin-bottom: 3px; }
+.hero-title { font-size: 24px; font-weight: 700; letter-spacing: 0.01em; margin-bottom: 8px; }
+.hero-pills { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 9px; }
+.chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid rgba(45, 212, 191, 0.25);
+}
+.chip-amber { background: var(--event-soft); color: var(--event); border-color: rgba(251, 191, 36, 0.3); }
+.chip-muted { background: var(--panel-2); color: #cbd5e1; border-color: var(--border); }
+
+.ip-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  background: rgba(9, 14, 19, 0.8);
+  border: 1px solid var(--border);
+  color: #e2e8f0;
+  font-family: var(--font);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ip-copy-btn:hover { border-color: var(--accent); }
+.ip-copy-btn code { font-family: Consolas, monospace; font-size: 12px; }
+.ip-copy-btn span { color: var(--accent); font-weight: 600; font-size: 11px; }
+
+/* Event Countdown Card inside HeroBanner */
+.event-card {
+  position: relative;
+  z-index: 2;
+  min-width: 230px;
+  padding: 13px 16px;
+  border-radius: 13px;
+  background: rgba(11, 17, 22, 0.78);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.08);
+  backdrop-filter: blur(8px);
+}
+.event-kicker { font-size: 11px; font-weight: 600; color: var(--event); }
+.event-title { font-size: 14px; font-weight: 700; margin: 3px 0 4px; }
+.event-timer { font-family: Consolas, monospace; font-size: 22px; font-weight: 700; color: var(--event); letter-spacing: 0.04em; }
+.event-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
