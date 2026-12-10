@@ -1,0 +1,358 @@
+(function () {
+  function mat4Identity() {
+    return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c * 4 + r] =
+          a[0 * 4 + r] * b[c * 4 + 0] +
+          a[1 * 4 + r] * b[c * 4 + 1] +
+          a[2 * 4 + r] * b[c * 4 + 2] +
+          a[3 * 4 + r] * b[c * 4 + 3];
+      }
+    }
+    return o;
+  }
+  function mat4Perspective(fovRad, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovRad / 2);
+    const nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, (2 * far * near) * nf, 0
+    ]);
+  }
+  function mat4Translate(x, y, z) {
+    const m = mat4Identity();
+    m[12] = x; m[13] = y; m[14] = z;
+    return m;
+  }
+  function mat4RotX(rad) {
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]);
+  }
+  function mat4RotY(rad) {
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]);
+  }
+  function mat4RotZ(rad) {
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]);
+  }
+
+  // Build textured box geometry with Minecraft 64x64 pixel UV mapping
+  function buildMcBox(w, h, d, u, v, texW, texH, pivotY = 0) {
+    const hw = w / 2, hh = h / 2, hd = d / 2;
+    const y0 = -hh - pivotY, y1 = hh - pivotY;
+    const uv = (px, py, pw, ph) => [
+      px / texW, py / texH,
+      (px + pw) / texW, (py + ph) / texH
+    ];
+
+    // Standard Minecraft box UV layout:
+    // Top: (u+d, v, w, d), Bottom: (u+d+w, v, w, d)
+    // Right (+X): (u, v+d, d, h), Front (+Z): (u+d, v+d, w, h)
+    // Left (-X): (u+d+w, v+d, d, h), Back (-Z): (u+d+w+d, v+d, w, h)
+    const faces = [
+      { // Front (+Z)
+        n: [0, 0, 1],
+        p: [[-hw, y1, hd], [hw, y1, hd], [hw, y0, hd], [-hw, y0, hd]],
+        uv: uv(u + d, v + d, w, h)
+      },
+      { // Back (-Z)
+        n: [0, 0, -1],
+        p: [[hw, y1, -hd], [-hw, y1, -hd], [-hw, y0, -hd], [hw, y0, -hd]],
+        uv: uv(u + d + w + d, v + d, w, h)
+      },
+      { // Right (+X)
+        n: [1, 0, 0],
+        p: [[hw, y1, hd], [hw, y1, -hd], [hw, y0, -hd], [hw, y0, hd]],
+        uv: uv(u, v + d, d, h)
+      },
+      { // Left (-X)
+        n: [-1, 0, 0],
+        p: [[-hw, y1, -hd], [-hw, y1, hd], [-hw, y0, hd], [-hw, y0, -hd]],
+        uv: uv(u + d + w, v + d, d, h)
+      },
+      { // Top (+Y)
+        n: [0, 1, 0],
+        p: [[-hw, y1, -hd], [hw, y1, -hd], [hw, y1, hd], [-hw, y1, hd]],
+        uv: uv(u + d, v, w, d)
+      },
+      { // Bottom (-Y)
+        n: [0, -1, 0],
+        p: [[-hw, y0, hd], [hw, y0, hd], [hw, y0, -hd], [-hw, y0, -hd]],
+        uv: uv(u + d + w, v, w, d)
+      }
+    ];
+
+    const pos = [], norm = [], tex = [], idx = [];
+    let vi = 0;
+    for (const f of faces) {
+      const [u0, v0, u1, v1] = f.uv;
+      const uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+      for (let i = 0; i < 4; i++) {
+        pos.push(...f.p[i]);
+        norm.push(...f.n);
+        tex.push(...uvs[i]);
+      }
+      idx.push(vi, vi + 1, vi + 2, vi, vi + 2, vi + 3);
+      vi += 4;
+    }
+    return {
+      pos: new Float32Array(pos),
+      norm: new Float32Array(norm),
+      tex: new Float32Array(tex),
+      idx: new Uint16Array(idx)
+    };
+  }
+
+  class AxeonSkin3D {
+    constructor(canvas, fallbackImg) {
+      this.canvas = canvas;
+      this.fallbackImg = fallbackImg;
+      this.yaw = -0.45;
+      this.pitch = 0.14;
+      this.walking = true;
+      this.dragging = false;
+      this.lastX = 0;
+      this.lastY = 0;
+      this.skinReady = false;
+      this.rafId = null;
+      this.gl = null;
+      this.initGL();
+      this.bindMouse();
+    }
+
+    initGL() {
+      const gl = this.canvas.getContext('webgl', { alpha: true, antialias: true });
+      if (!gl) return;
+      this.gl = gl;
+
+      const vsSrc = `
+        attribute vec3 aPos;
+        attribute vec3 aNorm;
+        attribute vec2 aUv;
+        uniform mat4 uMvp;
+        uniform mat4 uModel;
+        varying vec2 vUv;
+        varying float vLight;
+        void main() {
+          gl_Position = uMvp * vec4(aPos, 1.0);
+          vUv = aUv;
+          vec3 n = normalize(mat3(uModel) * aNorm);
+          vec3 lightDir = normalize(vec3(0.45, 0.75, 0.65));
+          vLight = 0.62 + 0.38 * max(dot(n, lightDir), 0.0);
+        }
+      `;
+      const fsSrc = `
+        precision mediump float;
+        uniform sampler2D uTex;
+        varying vec2 vUv;
+        varying float vLight;
+        void main() {
+          vec4 c = texture2D(uTex, vUv);
+          if (c.a < 0.1) discard;
+          gl_FragColor = vec4(c.rgb * vLight, c.a);
+        }
+      `;
+
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(prog);
+      gl.useProgram(prog);
+      this.prog = prog;
+
+      this.loc = {
+        aPos: gl.getAttribLocation(prog, 'aPos'),
+        aNorm: gl.getAttribLocation(prog, 'aNorm'),
+        aUv: gl.getAttribLocation(prog, 'aUv'),
+        uMvp: gl.getUniformLocation(prog, 'uMvp'),
+        uModel: gl.getUniformLocation(prog, 'uModel'),
+        uTex: gl.getUniformLocation(prog, 'uTex')
+      };
+
+      const makeMesh = (geom) => {
+        const bPos = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, bPos);
+        gl.bufferData(gl.ARRAY_BUFFER, geom.pos, gl.STATIC_DRAW);
+        const bNorm = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, bNorm);
+        gl.bufferData(gl.ARRAY_BUFFER, geom.norm, gl.STATIC_DRAW);
+        const bTex = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, bTex);
+        gl.bufferData(gl.ARRAY_BUFFER, geom.tex, gl.STATIC_DRAW);
+        const bIdx = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bIdx);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.idx, gl.STATIC_DRAW);
+        return { bPos, bNorm, bTex, bIdx, count: geom.idx.length };
+      };
+
+      // Scale: 1 pixel = 0.0625 units -> total height ~2.0 units
+      this.parts = {
+        head: makeMesh(buildMcBox(8, 8, 8, 0, 0, 64, 64, -4)),
+        hat: makeMesh(buildMcBox(8.8, 8.8, 8.8, 32, 0, 64, 64, -4)),
+        body: makeMesh(buildMcBox(8, 12, 4, 16, 16, 64, 64, 0)),
+        rArm: makeMesh(buildMcBox(4, 12, 4, 40, 16, 64, 64, 4)),
+        lArm: makeMesh(buildMcBox(4, 12, 4, 32, 48, 64, 64, 4)),
+        rLeg: makeMesh(buildMcBox(4, 12, 4, 0, 16, 64, 64, 6)),
+        lLeg: makeMesh(buildMcBox(4, 12, 4, 16, 48, 64, 64, 6))
+      };
+
+      this.texture = gl.createTexture();
+      gl.enable(gl.DEPTH_TEST);
+      gl.clearColor(0, 0, 0, 0);
+
+      this.startLoop();
+    }
+
+    loadPlayer(username) {
+      const name = (username || 'MHF_Steve').trim();
+      const url = `https://mc-heads.net/skin/${encodeURIComponent(name)}`;
+      if (!this.gl) {
+        if (this.fallbackImg) {
+          this.fallbackImg.src = `https://mc-heads.net/body/${encodeURIComponent(name)}/180`;
+          this.fallbackImg.classList.remove('hidden');
+        }
+        return;
+      }
+
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        // Normalize legacy 64x32 skins to 64x64 canvas
+        const off = document.createElement('canvas');
+        off.width = 64;
+        off.height = 64;
+        const ctx = off.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        if (img.height === 32) {
+          ctx.drawImage(img, 0, 16, 16, 16, 16, 48, 16, 16);
+          ctx.drawImage(img, 40, 16, 16, 16, 32, 48, 16, 16);
+        }
+
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, off);
+        this.skinReady = true;
+        if (this.fallbackImg) this.fallbackImg.classList.add('hidden');
+      };
+      img.src = url;
+    }
+
+    toggleWalk() {
+      this.walking = !this.walking;
+      return this.walking;
+    }
+
+    bindMouse() {
+      this.canvas.addEventListener('mousedown', (e) => {
+        this.dragging = true;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!this.dragging) return;
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        this.yaw += dx * 0.012;
+        this.pitch = Math.max(-0.6, Math.min(0.6, this.pitch + dy * 0.009));
+      });
+      window.addEventListener('mouseup', () => { this.dragging = false; });
+    }
+
+    drawPart(mesh, projView, model) {
+      const gl = this.gl;
+      const mvp = mat4Mul(projView, model);
+      gl.uniformMatrix4fv(this.loc.uMvp, false, mvp);
+      gl.uniformMatrix4fv(this.loc.uModel, false, model);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.bPos);
+      gl.enableVertexAttribArray(this.loc.aPos);
+      gl.vertexAttribPointer(this.loc.aPos, 3, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.bNorm);
+      gl.enableVertexAttribArray(this.loc.aNorm);
+      gl.vertexAttribPointer(this.loc.aNorm, 3, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.bTex);
+      gl.enableVertexAttribArray(this.loc.aUv);
+      gl.vertexAttribPointer(this.loc.aUv, 2, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.bIdx);
+      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+    }
+
+    startLoop() {
+      const render = (now) => {
+        this.rafId = requestAnimationFrame(render);
+        const gl = this.gl;
+        if (!gl || !this.skinReady) return;
+
+        const rect = this.canvas.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.round(rect.width * dpr);
+        const h = Math.round(rect.height * dpr);
+        if (this.canvas.width !== w || this.canvas.height !== h) {
+          this.canvas.width = w;
+          this.canvas.height = h;
+        }
+
+        gl.viewport(0, 0, w, h);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+        const t = now * 0.001;
+        if (!this.dragging) {
+          this.yaw += 0.0045;
+        }
+
+        const proj = mat4Perspective(0.62, w / h, 0.1, 200);
+        const view = mat4Translate(0, 1.5, -52);
+        const projView = mat4Mul(proj, view);
+
+        const root = mat4Mul(mat4RotX(this.pitch), mat4RotY(this.yaw));
+        const swing = this.walking ? Math.sin(t * 3.4) * 0.45 : Math.sin(t * 1.6) * 0.04;
+        const armIdle = 0.06 + Math.sin(t * 1.8) * 0.03;
+
+        const headM = mat4Mul(root, mat4Mul(mat4Translate(0, 6, 0), mat4RotY(Math.sin(t * 0.9) * 0.12)));
+        const bodyM = mat4Mul(root, mat4Translate(0, 0, 0));
+        const rArmM = mat4Mul(root, mat4Mul(mat4Translate(-6, 4, 0), mat4Mul(mat4RotZ(-armIdle), mat4RotX(swing))));
+        const lArmM = mat4Mul(root, mat4Mul(mat4Translate(6, 4, 0), mat4Mul(mat4RotZ(armIdle), mat4RotX(-swing))));
+        const rLegM = mat4Mul(root, mat4Mul(mat4Translate(-2, -6, 0), mat4RotX(-swing * 0.85)));
+        const lLegM = mat4Mul(root, mat4Mul(mat4Translate(2, -6, 0), mat4RotX(swing * 0.85)));
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        gl.uniform1i(this.loc.uTex, 0);
+
+        this.drawPart(this.parts.head, projView, headM);
+        this.drawPart(this.parts.hat, projView, headM);
+        this.drawPart(this.parts.body, projView, bodyM);
+        this.drawPart(this.parts.rArm, projView, rArmM);
+        this.drawPart(this.parts.lArm, projView, lArmM);
+        this.drawPart(this.parts.rLeg, projView, rLegM);
+        this.drawPart(this.parts.lLeg, projView, lLegM);
+      };
+      this.rafId = requestAnimationFrame(render);
+    }
+  }
+
+  window.AxeonSkin3D = AxeonSkin3D;
+})();
