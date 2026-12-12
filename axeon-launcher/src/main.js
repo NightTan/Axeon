@@ -770,10 +770,165 @@ function getEffectiveDiscordConfig(remoteOverride = null) {
 // ---------------------------------------------------------------------------
 // Auto updater
 // ---------------------------------------------------------------------------
+// One state object is the single source of truth: the renderer asks for it on
+// load (updater:get-state) and receives every change (updater:status), so it
+// can never miss an event that fired before the window subscribed. Errors are
+// always shown with a readable reason, logged to logs/updater.log, and offer a
+// manual-download fallback.
+const UPDATE_RECHECK_MS = 4 * 60 * 60 * 1000;
+const UPDATER_LOG_MAX_BYTES = 256 * 1024;
+
+const updaterState = {
+  state: 'idle', // idle | checking | latest | downloading | ready | installing | error | dev
+  currentVersion: app.getVersion(),
+  version: null,
+  percent: 0,
+  transferredMb: 0,
+  totalMb: 0,
+  speedMBps: 0,
+  message: '',
+  error: null,
+  checkedAt: 0,
+  required: false,
+  force: false,
+  minVersion: null,
+  policyMessage: ''
+};
+let updateCheckPromise = null;
+let updateRecheckTimer = null;
+
+function compareVersions(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function getUpdaterLogPath() {
+  return path.join(app.getPath('userData'), 'logs', 'updater.log');
+}
+
+function updaterLog(line) {
+  const text = String(line);
+  sendLog(`[Updater] ${text}`);
+  try {
+    const file = getUpdaterLogPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try {
+      if (fs.statSync(file).size > UPDATER_LOG_MAX_BYTES) fs.renameSync(file, `${file}.old`);
+    } catch (_) {}
+    fs.appendFileSync(file, `${new Date().toISOString()} v${app.getVersion()} ${text}\n`, 'utf8');
+  } catch (_) {}
+}
+
+function getReleasesPageUrl() {
+  try {
+    const pkg = require(path.join(__dirname, '..', 'package.json'));
+    const pub = Array.isArray(pkg.build?.publish) ? pkg.build.publish[0] : pkg.build?.publish;
+    if (pub && pub.owner && pub.repo) return `https://github.com/${pub.owner}/${pub.repo}/releases/latest`;
+  } catch (_) {}
+  return 'https://github.com/NightTan/Axeon/releases/latest';
+}
+
+function describeUpdaterError(err) {
+  const raw = String(err?.message || err || 'unknown error');
+  const code = String(err?.code || '');
+  if (/net::ERR_|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|timeout/i.test(raw + code)) {
+    return 'เชื่อมต่อ GitHub ไม่ได้ — ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
+  }
+  if (/latest\.yml|404|Cannot find/i.test(raw)) {
+    return 'ยังไม่พบไฟล์อัปเดตใน Release ล่าสุด (อาจกำลัง build อยู่) — ลองใหม่ในอีกไม่กี่นาที';
+  }
+  if (/sha512|checksum/i.test(raw)) {
+    return 'ไฟล์อัปเดตเสียระหว่างดาวน์โหลด — กดลองใหม่อีกครั้ง';
+  }
+  if (/rate limit|\b403\b|\b429\b/i.test(raw)) {
+    return 'GitHub จำกัดจำนวนการเช็คชั่วคราว — ลองใหม่ภายหลัง หรือกดดาวน์โหลดเอง';
+  }
+  if (/EPERM|EBUSY|EACCES/i.test(raw + code)) {
+    return 'ไฟล์อัปเดตถูกล็อก (แอนติไวรัสหรือโปรแกรมอื่น) — ลองใหม่ หรือกดดาวน์โหลดเอง';
+  }
+  return raw.length > 160 ? `${raw.slice(0, 160)}…` : raw;
+}
+
+function setUpdaterState(patch) {
+  Object.assign(updaterState, patch);
+  sendUpdateStatus({ ...updaterState });
+}
+
+function checkForLauncherUpdate(source = 'auto') {
+  if (!app.isPackaged) {
+    setUpdaterState({ state: 'dev', message: 'โหมดทดสอบ (ยังไม่ได้แพ็กเป็น .exe) — ระบบอัปเดตทำงานเฉพาะตัวที่ติดตั้งจริง' });
+    return Promise.resolve({ ok: false, state: 'dev', message: updaterState.message });
+  }
+  if (updaterState.state === 'ready' || updaterState.state === 'installing') {
+    return Promise.resolve({ ok: true, state: updaterState.state, version: updaterState.version });
+  }
+  if (updaterState.state === 'downloading') {
+    return Promise.resolve({ ok: true, state: 'downloading', version: updaterState.version });
+  }
+  if (updateCheckPromise) return updateCheckPromise;
+
+  updaterLog(`เริ่มเช็คอัปเดต (${source})`);
+  setUpdaterState({ state: 'checking', error: null, message: 'กำลังเช็คอัปเดตตัวรันเชอร์...' });
+  updateCheckPromise = autoUpdater
+    .checkForUpdates()
+    .then((res) => {
+      const remote = res?.updateInfo?.version || null;
+      const newer = remote && compareVersions(remote, app.getVersion()) > 0;
+      if (!newer && updaterState.state === 'checking') {
+        setUpdaterState({ state: 'latest', version: remote, checkedAt: Date.now(), message: `ตัวรันเชอร์เป็นเวอร์ชันล่าสุดแล้ว (v${app.getVersion()})` });
+      }
+      return { ok: true, state: updaterState.state, version: remote };
+    })
+    .catch((err) => {
+      const message = describeUpdaterError(err);
+      updaterLog(`เช็คอัปเดตไม่สำเร็จ: ${err?.stack || err}`);
+      setUpdaterState({ state: 'error', error: message, message, checkedAt: Date.now() });
+      return { ok: false, state: 'error', message };
+    })
+    .finally(() => {
+      updateCheckPromise = null;
+    });
+  return updateCheckPromise;
+}
+
+/** Applies the launcher policy that the Dev Publisher writes into manifest.json ("launcher" field). */
+function applyLauncherPolicy(policy) {
+  if (!policy || typeof policy !== 'object') return;
+  const minVersion = String(policy.minVersion || '').trim().replace(/^v/i, '');
+  const required = Boolean(minVersion) && compareVersions(app.getVersion(), minVersion) < 0;
+  const force = required && policy.forceUpdate === true;
+  const changed = required !== updaterState.required || force !== updaterState.force || minVersion !== updaterState.minVersion;
+  setUpdaterState({
+    required,
+    force,
+    minVersion: minVersion || null,
+    policyMessage: String(policy.message || '').slice(0, 300)
+  });
+  if (changed) {
+    try { saveSettings({ remoteLauncherPolicy: { minVersion, forceUpdate: policy.forceUpdate === true, message: String(policy.message || '').slice(0, 300) } }); } catch (_) {}
+  }
+  if (required) {
+    if (changed) updaterLog(`เซิร์ฟเวอร์ต้องการ Launcher v${minVersion} ขึ้นไป (ตอนนี้ v${app.getVersion()})${force ? ' — บังคับอัปเดต' : ''}`);
+    checkForLauncherUpdate('policy').catch(() => {});
+  }
+}
+
 function setupAutoUpdater() {
   const cfg = loadAppConfig();
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.disableWebInstaller = true;
+  autoUpdater.logger = {
+    info: (m) => updaterLog(String(m)),
+    warn: (m) => updaterLog(`WARN ${m}`),
+    error: (m) => updaterLog(`ERROR ${m}`),
+    debug: () => {}
+  };
 
   if (cfg.updateFeedUrl && cfg.updateFeedUrl.trim()) {
     autoUpdater.setFeedURL({
@@ -782,54 +937,75 @@ function setupAutoUpdater() {
     });
   }
 
-  autoUpdater.on('checking-for-update', () => {
-    sendLog('[Updater] กำลังเช็คอัปเดตตัวรันเชอร์...');
-    sendUpdateStatus({ state: 'checking', message: 'กำลังเช็คอัปเดตตัวแอป...' });
-  });
-
   autoUpdater.on('update-available', (info) => {
-    sendLog(`[Updater] พบเวอร์ชันใหม่ v${info.version} กำลังดาวน์โหลด...`);
-    sendUpdateStatus({
+    setUpdaterState({
       state: 'downloading',
       version: info.version,
       percent: 0,
-      message: `พบอัปเดตใหม่ v${info.version} กำลังดาวน์โหลดอัตโนมัติ...`
+      transferredMb: 0,
+      totalMb: 0,
+      speedMBps: 0,
+      error: null,
+      message: `พบ Launcher v${info.version} — กำลังดาวน์โหลด...`
     });
   });
 
   autoUpdater.on('download-progress', (p) => {
-    const pct = Math.round(p.percent || 0);
-    sendUpdateStatus({
+    const pct = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
+    if (pct === updaterState.percent && updaterState.state === 'downloading') return;
+    setUpdaterState({
       state: 'downloading',
       percent: pct,
-      message: `กำลังดาวน์โหลดอัปเดตตัวแอป... ${pct}%`
+      transferredMb: Number(((p.transferred || 0) / 1048576).toFixed(1)),
+      totalMb: Number(((p.total || 0) / 1048576).toFixed(1)),
+      speedMBps: Number(((p.bytesPerSecond || 0) / 1048576).toFixed(1)),
+      message: `กำลังดาวน์โหลด Launcher v${updaterState.version || ''}... ${pct}%`
     });
   });
 
   autoUpdater.on('update-downloaded', (info) => {
-    sendLog(`[Updater] ดาวน์โหลด v${info.version} เสร็จแล้ว พร้อมติดตั้ง`);
-    sendUpdateStatus({
+    updaterLog(`ดาวน์โหลด v${info.version} เสร็จแล้ว พร้อมติดตั้ง`);
+    setUpdaterState({
       state: 'ready',
       version: info.version,
       percent: 100,
-      message: `อัปเดต v${info.version} พร้อมติดตั้งแล้ว`
+      error: null,
+      message: `Launcher v${info.version} พร้อมติดตั้งแล้ว`
     });
   });
 
-  autoUpdater.on('update-not-available', () => {
-    sendUpdateStatus({ state: 'latest', message: 'ตัวรันเชอร์เป็นเวอร์ชันล่าสุดแล้ว' });
+  autoUpdater.on('update-not-available', (info) => {
+    setUpdaterState({
+      state: 'latest',
+      version: info?.version || null,
+      checkedAt: Date.now(),
+      error: null,
+      message: `ตัวรันเชอร์เป็นเวอร์ชันล่าสุดแล้ว (v${app.getVersion()})`
+    });
   });
 
-  autoUpdater.on('error', () => {
-    sendLog('[Updater] ข้ามการเช็คอัปเดตอัตโนมัติ (ยังไม่มีไฟล์อัปเดตใน Latest Release)');
-    sendUpdateStatus({ state: 'idle' });
+  // Download / install failures arrive only here (the check promise has already resolved)
+  autoUpdater.on('error', (err) => {
+    const message = describeUpdaterError(err);
+    updaterLog(`ผิดพลาด: ${err?.stack || err}`);
+    setUpdaterState({ state: 'error', error: message, message });
   });
 
-  if (app.isPackaged) {
-    setTimeout(() => {
-      autoUpdater.checkForUpdates().catch(() => {});
-    }, 2500);
+  // Last known policy, so a forced update still applies when the manifest can't be reached
+  const saved = loadSettings().remoteLauncherPolicy;
+  if (saved && typeof saved === 'object') applyLauncherPolicy(saved);
+
+  if (!app.isPackaged) {
+    setUpdaterState({ state: 'dev', message: 'โหมดทดสอบ (ยังไม่ได้แพ็กเป็น .exe)' });
+    return;
   }
+  setTimeout(() => checkForLauncherUpdate('startup').catch(() => {}), 2500);
+  updateRecheckTimer = setInterval(() => {
+    if (isLaunching || gameRunning) return;
+    if (['idle', 'latest', 'error'].includes(updaterState.state)) {
+      checkForLauncherUpdate('interval').catch(() => {});
+    }
+  }, UPDATE_RECHECK_MS);
 }
 
 // ---------------------------------------------------------------------------
@@ -969,6 +1145,8 @@ app.on('before-quit', () => {
   if (logFlushTimer) clearTimeout(logFlushTimer);
   if (progressTimer) clearTimeout(progressTimer);
   if (speedTimer) clearInterval(speedTimer);
+  if (updateRecheckTimer) clearInterval(updateRecheckTimer);
+  updateRecheckTimer = null;
   logFlushTimer = null;
   progressTimer = null;
   speedTimer = null;
@@ -1045,21 +1223,50 @@ ipcMain.handle('instance:restore-options', () => {
 ipcMain.handle('settings:get', () => loadSettings());
 ipcMain.handle('settings:save', (_e, data) => saveSettings(data));
 
+ipcMain.handle('updater:get-state', () => ({ ...updaterState }));
+
 ipcMain.handle('updater:check', async () => {
-  if (!app.isPackaged) {
-    return { ok: false, message: 'โหมดทดสอบยังไม่ได้แพ็กเป็น .exe (อัปขึ้น GitHub Actions หรือรัน build-exe.bat ก่อน)' };
-  }
-  try {
-    await autoUpdater.checkForUpdates();
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, message: String(err?.message || err) };
-  }
+  // A manual retry after an error must really re-check
+  if (updaterState.state === 'error') updaterState.state = 'idle';
+  return checkForLauncherUpdate('manual');
 });
 
 ipcMain.handle('updater:install', () => {
-  isQuitting = true;
-  autoUpdater.quitAndInstall(false, true);
+  if (updaterState.state !== 'ready') {
+    return { ok: false, error: 'ยังไม่มีอัปเดตที่ดาวน์โหลดเสร็จ' };
+  }
+  if (isLaunching) return { ok: false, error: 'กำลังเปิดเกมอยู่ รอให้เสร็จก่อนติดตั้งอัปเดต' };
+  if (gameRunning) return { ok: false, error: 'ปิดเกมก่อน แล้วค่อยกดติดตั้งอัปเดต' };
+  updaterLog(`ติดตั้ง v${updaterState.version} (silent) แล้วเปิด Launcher ใหม่`);
+  setUpdaterState({ state: 'installing', message: `กำลังติดตั้ง v${updaterState.version} — Launcher จะปิดและเปิดใหม่เองในไม่กี่วินาที` });
+  // Give the renderer a moment to show the message, then install silently and relaunch
+  setTimeout(() => {
+    isQuitting = true;
+    try {
+      autoUpdater.quitAndInstall(true, true);
+    } catch (err) {
+      isQuitting = false;
+      const message = describeUpdaterError(err);
+      updaterLog(`ติดตั้งไม่สำเร็จ: ${err?.stack || err}`);
+      setUpdaterState({ state: 'error', error: message, message });
+    }
+  }, 900);
+  return { ok: true };
+});
+
+ipcMain.handle('updater:open-download-page', async () => {
+  await shell.openExternal(getReleasesPageUrl());
+  return { ok: true };
+});
+
+ipcMain.handle('updater:open-log', async () => {
+  const file = getUpdaterLogPath();
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '', 'utf8');
+  }
+  shell.showItemInFolder(file);
+  return { ok: true };
 });
 
 ipcMain.handle('dialog:select-java', async () => {
@@ -1279,6 +1486,7 @@ function applyRemoteMeta(res) {
     saveSettings({ remoteDiscordRpc: res.remoteDiscordRpc });
     discordRpc.updateConfig(getEffectiveDiscordConfig(res.remoteDiscordRpc));
   }
+  if (res.remoteLauncher) applyLauncherPolicy(res.remoteLauncher);
   if (res.remoteNews || res.maintenance) {
     sendToRenderer('launcher:remote-meta', {
       news: res.remoteNews,
@@ -1490,6 +1698,13 @@ ipcMain.handle('game:launch', async () => {
     }
     sendProgress({ stage: 'sync', percent: 100, text: 'มอดพร้อมแล้ว' });
     checkCancelled(ctx);
+    if (updaterState.force && app.isPackaged) {
+      checkForLauncherUpdate('policy').catch(() => {});
+      throw new Error(
+        updaterState.policyMessage ||
+          `เซิร์ฟเวอร์ต้องการ Launcher v${updaterState.minVersion} ขึ้นไป — รออัปเดตให้เสร็จแล้วกด "ติดตั้ง" ก่อนเข้าเกม`
+      );
+    }
 
     // Step 2: Java
     sendProgress({ stage: 'java', percent: 0, text: 'กำลังตรวจสอบ Java 17...' });

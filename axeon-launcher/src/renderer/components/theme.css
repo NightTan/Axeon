@@ -207,3 +207,16 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); curso
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
   animation: cardIn 0.16s var(--ease);
 }
+
+/* Launcher update banner (v1.9.1) */
+.top-banner .upd-main { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+.top-banner .upd-main > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-banner .upd-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 12px; }
+.upd-track { width: 160px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; flex-shrink: 0; }
+.upd-fill { width: 100%; height: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform 0.2s linear; }
+.banner-error { background: rgba(248, 113, 113, 0.14); border-bottom: 1px solid rgba(248, 113, 113, 0.4); color: #fecaca; }
+.upd-x { background: transparent; border: 0; color: inherit; opacity: 0.7; cursor: pointer; font-size: 12px; padding: 2px 6px; }
+.upd-x:hover { opacity: 1; }
+.tb-win-btn.upd.has-update { background: var(--accent); color: #04110f; }
+.tb-win-btn.upd.is-error { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
+.tb-win-btn.upd:disabled { opacity: 0.6; cursor: default; }

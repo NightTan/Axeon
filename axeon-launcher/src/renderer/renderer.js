@@ -742,6 +742,113 @@ async function saveSettingPartial(patch, toastMsg) {
 // ---------------------------------------------------------------------------
 // Init
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Launcher self-update banner
+// ---------------------------------------------------------------------------
+const updateUi = { manual: false, dismissed: false, lastState: null };
+
+function setHidden(id, hidden) {
+  const el = $(id);
+  if (el) el.classList.toggle('hidden', hidden);
+}
+
+function renderUpdateState(s) {
+  if (!s || !s.state) return;
+  const banner = $('updateBanner');
+  const text = $('updateBannerText');
+  const btnCheck = $('btnCheckUpdate');
+  if (!banner || !text) return;
+  const prev = updateUi.lastState;
+  updateUi.lastState = s.state;
+  if (s.state !== prev) updateUi.dismissed = false;
+
+  const policyLine = s.required
+    ? (s.policyMessage || `เซิร์ฟเวอร์ต้องการ Launcher v${s.minVersion} ขึ้นไป (ตอนนี้ v${s.currentVersion})`)
+    : '';
+
+  let show = false;
+  let tone = 'banner-update';
+  let msg = s.message || '';
+  let showTrack = false;
+  const buttons = { btnInstallUpdate: false, btnRetryUpdate: false, btnManualUpdate: false, btnUpdaterLog: false, btnDismissUpdate: false };
+
+  switch (s.state) {
+    case 'checking':
+      show = updateUi.manual || s.required;
+      break;
+    case 'downloading': {
+      show = true;
+      showTrack = true;
+      const size = s.totalMb ? ` • ${s.transferredMb}/${s.totalMb} MB` : '';
+      const speed = s.speedMBps ? ` • ${s.speedMBps} MB/s` : '';
+      msg = `กำลังดาวน์โหลด Launcher v${s.version || ''} ${s.percent || 0}%${size}${speed}`;
+      break;
+    }
+    case 'ready':
+      show = true;
+      msg = s.required ? `${policyLine} — อัปเดต v${s.version} พร้อมแล้ว` : `Launcher v${s.version} พร้อมติดตั้งแล้ว`;
+      buttons.btnInstallUpdate = true;
+      buttons.btnDismissUpdate = !s.force;
+      break;
+    case 'installing':
+      show = true;
+      break;
+    case 'error':
+      show = updateUi.manual || s.required;
+      tone = 'banner-error';
+      msg = `อัปเดต Launcher ไม่สำเร็จ: ${s.error || s.message}`;
+      buttons.btnRetryUpdate = true;
+      buttons.btnManualUpdate = true;
+      buttons.btnUpdaterLog = true;
+      buttons.btnDismissUpdate = !s.force;
+      break;
+    case 'latest':
+      if (updateUi.manual) showToast(s.message || 'ตัวรันเชอร์เป็นเวอร์ชันล่าสุดแล้ว');
+      if (s.required) {
+        // Server wants a version that isn't on GitHub yet / can't be found
+        show = true;
+        tone = 'banner-warn';
+        msg = `${policyLine} — ยังหาไฟล์อัปเดตไม่เจอ ลองดาวน์โหลดเอง`;
+        buttons.btnManualUpdate = true;
+        buttons.btnRetryUpdate = true;
+      }
+      break;
+    case 'dev':
+      if (updateUi.manual) showToast(s.message);
+      break;
+    default:
+      break;
+  }
+
+  if (s.required && s.state !== 'error' && s.state !== 'latest' && s.state !== 'ready') {
+    tone = 'banner-warn';
+    if (s.state !== 'downloading' && s.state !== 'installing') msg = policyLine;
+  }
+
+  if (['latest', 'dev', 'error', 'ready'].includes(s.state)) updateUi.manual = false;
+
+  banner.classList.remove('banner-update', 'banner-warn', 'banner-error');
+  banner.classList.add(tone);
+  text.textContent = msg;
+  text.title = msg;
+  setHidden('updateBannerTrack', !showTrack);
+  const fill = $('updateBannerFill');
+  if (fill) fill.style.transform = `scaleX(${Math.max(0, Math.min(100, s.percent || 0)) / 100})`;
+  for (const [id, visible] of Object.entries(buttons)) setHidden(id, !visible);
+  banner.classList.toggle('hidden', !show || (updateUi.dismissed && !s.force));
+
+  if (btnCheck) {
+    btnCheck.disabled = s.state === 'checking' || s.state === 'installing';
+    btnCheck.classList.toggle('has-update', s.state === 'ready');
+    btnCheck.classList.toggle('is-error', s.state === 'error');
+    btnCheck.textContent = s.state === 'checking' ? '… เช็คอยู่'
+      : s.state === 'downloading' ? `↓ ${s.percent || 0}%`
+      : s.state === 'ready' ? '★ ติดตั้ง'
+      : '↻ อัปเดต';
+    btnCheck.title = s.state === 'error' ? `อัปเดตไม่สำเร็จ: ${s.error || ''}` : `Launcher v${s.currentVersion || ''} — เช็คอัปเดต`;
+  }
+}
+
 function on(id, evt, fn) {
   const el = $(id);
   if (el) el.addEventListener(evt, fn);
@@ -767,30 +874,34 @@ async function init() {
   });
 
   on('btnCheckUpdate', 'click', async () => {
-    const res = await api.checkAppUpdate();
-    if (!res.ok && res.message) showToast(res.message);
-  });
-  on('btnInstallUpdate', 'click', () => api.installAppUpdate());
-
-  unsubscribers.push(api.onUpdateStatus((payload) => {
-    const banner = $('updateBanner');
-    const text = $('updateBannerText');
-    const btn = $('btnInstallUpdate');
-    if (payload.state === 'downloading') {
-      banner.classList.remove('hidden');
-      btn.classList.add('hidden');
-      text.textContent = payload.message || 'กำลังดาวน์โหลดอัปเดต...';
-    } else if (payload.state === 'ready') {
-      banner.classList.remove('hidden');
-      btn.classList.remove('hidden');
-      text.textContent = payload.message || 'พร้อมติดตั้งอัปเดตใหม่แล้ว';
-    } else if (payload.state === 'latest') {
-      showToast(payload.message);
-      banner.classList.add('hidden');
-    } else {
-      banner.classList.add('hidden');
+    if (updateUi.lastState === 'ready') {
+      const r = await api.installAppUpdate();
+      if (r && !r.ok && r.error) showToast(r.error);
+      return;
     }
-  }));
+    updateUi.manual = true;
+    updateUi.dismissed = false;
+    const res = await api.checkAppUpdate();
+    if (res && res.state === 'downloading') showToast(`กำลังดาวน์โหลด Launcher v${res.version || ''} อยู่แล้ว`);
+    if (res && res.state === 'ready') showToast('อัปเดตพร้อมแล้ว กด "รีสตาร์ตเพื่อติดตั้ง"');
+  });
+  on('btnInstallUpdate', 'click', async () => {
+    const res = await api.installAppUpdate();
+    if (res && !res.ok && res.error) showToast(res.error);
+  });
+  on('btnRetryUpdate', 'click', () => {
+    updateUi.manual = true;
+    api.checkAppUpdate();
+  });
+  on('btnManualUpdate', 'click', () => api.openUpdateDownloadPage());
+  on('btnUpdaterLog', 'click', () => api.openUpdaterLog());
+  on('btnDismissUpdate', 'click', () => {
+    updateUi.dismissed = true;
+    $('updateBanner').classList.add('hidden');
+  });
+
+  unsubscribers.push(api.onUpdateStatus(renderUpdateState));
+  api.getUpdateState().then(renderUpdateState).catch(() => {});
 
   unsubscribers.push(api.onRemoteMeta(({ news, maintenance }) => {
     if (Array.isArray(news)) renderNews(news);

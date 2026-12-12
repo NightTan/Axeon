@@ -20,7 +20,7 @@
     <div class="tb-left">
       <img src="assets/logo.png" class="tb-logo" alt="Avasan" />
       <span id="tbTitle" class="tb-name">Avasan Project</span>
-      <span id="appVerBadge" class="tb-ver">v1.9.0</span>
+      <span id="appVerBadge" class="tb-ver">v1.9.1</span>
     </div>
 
     <div class="tb-center">
@@ -46,9 +46,18 @@
     </div>
   </header>
 
-  <div id="updateBanner" class="top-banner banner-update hidden">
-    <span id="updateBannerText">พบอัปเดตใหม่...</span>
-    <button id="btnInstallUpdate" class="btn btn-accent btn-xs hidden">รีสตาร์ตเพื่อติดตั้ง</button>
+  <div id="updateBanner" class="top-banner banner-update hidden" role="status" aria-live="polite">
+    <div class="upd-main">
+      <span id="updateBannerText">พบอัปเดตใหม่...</span>
+      <div id="updateBannerTrack" class="upd-track hidden"><div id="updateBannerFill" class="upd-fill"></div></div>
+    </div>
+    <div class="upd-actions">
+      <button id="btnInstallUpdate" class="btn btn-accent btn-xs hidden">รีสตาร์ตเพื่อติดตั้ง</button>
+      <button id="btnRetryUpdate" class="btn btn-ghost btn-xs hidden">ลองใหม่</button>
+      <button id="btnManualUpdate" class="btn btn-ghost btn-xs hidden">ดาวน์โหลดเอง</button>
+      <button id="btnUpdaterLog" class="btn btn-ghost btn-xs hidden" title="เปิดไฟล์ updater.log">Log</button>
+      <button id="btnDismissUpdate" class="upd-x hidden" title="ซ่อน">✕</button>
+    </div>
   </div>
   <div id="maintenanceBanner" class="top-banner banner-warn hidden">
     <span id="maintenanceText">เซิร์ฟเวอร์กำลังปิดปรับปรุงชั่วคราว</span>
@@ -413,7 +422,7 @@
     <div class="sb-right">
       <button id="sbDiscord" class="sb-link" title="สถานะการเชื่อมต่อ Discord Rich Presence (คลิกเพื่อเชื่อมต่อใหม่)">Discord: กำลังเช็ก...</button>
       <button id="btnOpenLogsBar" class="sb-link">เปิดล็อก</button>
-      <span id="sbVersion">Launcher v1.9.0 • ล่าสุด</span>
+      <span id="sbVersion">Launcher v1.9.1 • ล่าสุด</span>
     </div>
   </footer>
 
