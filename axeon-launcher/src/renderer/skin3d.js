@@ -56,44 +56,13 @@
       (px + pw) / 64, (py + ph) / 64
     ];
 
-    // Standard Minecraft box UV layout (facing +Z):
-    // Left (-X, player's right): (u, v+d, d, h)
-    // Front (+Z): (u+d, v+d, w, h)
-    // Right (+X, player's left): (u+d+w, v+d, d, h)
-    // Back (-Z): (u+d+w+d, v+d, w, h)
-    // Top (+Y): (u+d, v, w, d)
-    // Bottom (-Y): (u+d+w, v, w, d)
     const faces = [
-      { // Front (+Z)
-        n: [0, 0, 1],
-        p: [[-hw, y1, hd], [hw, y1, hd], [hw, y0, hd], [-hw, y0, hd]],
-        uv: uv(u + d, v + d, w, h)
-      },
-      { // Back (-Z)
-        n: [0, 0, -1],
-        p: [[hw, y1, -hd], [-hw, y1, -hd], [-hw, y0, -hd], [hw, y0, -hd]],
-        uv: uv(u + d + w + d, v + d, w, h)
-      },
-      { // Right (+X, player's left side)
-        n: [1, 0, 0],
-        p: [[hw, y1, hd], [hw, y1, -hd], [hw, y0, -hd], [hw, y0, hd]],
-        uv: uv(u + d + w, v + d, d, h)
-      },
-      { // Left (-X, player's right side)
-        n: [-1, 0, 0],
-        p: [[-hw, y1, -hd], [-hw, y1, hd], [-hw, y0, hd], [-hw, y0, -hd]],
-        uv: uv(u, v + d, d, h)
-      },
-      { // Top (+Y)
-        n: [0, 1, 0],
-        p: [[-hw, y1, -hd], [hw, y1, -hd], [hw, y1, hd], [-hw, y1, hd]],
-        uv: uv(u + d, v, w, d)
-      },
-      { // Bottom (-Y)
-        n: [0, -1, 0],
-        p: [[-hw, y0, hd], [hw, y0, hd], [hw, y0, -hd], [-hw, y0, -hd]],
-        uv: uv(u + d + w, v, w, d)
-      }
+      { n: [0, 0, 1], p: [[-hw, y1, hd], [hw, y1, hd], [hw, y0, hd], [-hw, y0, hd]], uv: uv(u + d, v + d, w, h) },
+      { n: [0, 0, -1], p: [[hw, y1, -hd], [-hw, y1, -hd], [-hw, y0, -hd], [hw, y0, -hd]], uv: uv(u + d + w + d, v + d, w, h) },
+      { n: [1, 0, 0], p: [[hw, y1, hd], [hw, y1, -hd], [hw, y0, -hd], [hw, y0, hd]], uv: uv(u + d + w, v + d, d, h) },
+      { n: [-1, 0, 0], p: [[-hw, y1, -hd], [-hw, y1, hd], [-hw, y0, hd], [-hw, y0, -hd]], uv: uv(u, v + d, d, h) },
+      { n: [0, 1, 0], p: [[-hw, y1, -hd], [hw, y1, -hd], [hw, y1, hd], [-hw, y1, hd]], uv: uv(u + d, v, w, d) },
+      { n: [0, -1, 0], p: [[-hw, y0, hd], [hw, y0, hd], [hw, y0, -hd], [-hw, y0, -hd]], uv: uv(u + d + w, v, w, d) }
     ];
 
     const pos = [], norm = [], tex = [], idx = [];
@@ -117,6 +86,26 @@
     };
   }
 
+  const PART_DEFS = {
+    head: [8, 8, 8, 0, 0, 0, -4],
+    hat: [8, 8, 8, 32, 0, 0.45, -4],
+    body: [8, 12, 4, 16, 16, 0, 0],
+    jacket: [8, 12, 4, 16, 32, 0.28, 0],
+    rArm: [4, 12, 4, 40, 16, 0, 4],
+    rSleeve: [4, 12, 4, 40, 32, 0.28, 4],
+    lArm: [4, 12, 4, 32, 48, 0, 4],
+    lSleeve: [4, 12, 4, 48, 48, 0.28, 4],
+    rLeg: [4, 12, 4, 0, 16, 0, 6],
+    rPants: [4, 12, 4, 0, 32, 0.26, 6],
+    lLeg: [4, 12, 4, 16, 48, 0, 6],
+    lPants: [4, 12, 4, 0, 48, 0.26, 6]
+  };
+
+  /**
+   * Lightweight WebGL Minecraft skin viewer.
+   * - pause(reason) / resume(reason): rendering runs only when no pause reason is active.
+   * - Auto-pauses when the document is hidden (minimized / tray) and on WebGL context loss.
+   */
   class AxeonSkin3D {
     constructor(canvas, fallbackImg) {
       this.canvas = canvas;
@@ -130,12 +119,107 @@
       this.skinReady = false;
       this.isHd = false;
       this.gl = null;
+      this.rafId = 0;
+      this.pauseReasons = new Set();
+      this.cssW = 0;
+      this.cssH = 0;
+      this.lastTexUrl = '';
+      this.destroyed = false;
+      this.contextLost = false;
+      this._lastFrameAt = 0;
+
+      this._render = this._render.bind(this);
+      this._onVisibility = () => {
+        if (document.hidden) this.pause('document-hidden');
+        else this.resume('document-hidden');
+      };
+      this._onMouseDown = (e) => {
+        this.dragging = true;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+      };
+      this._onMouseMove = (e) => {
+        if (!this.dragging) return;
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        this.yaw += dx * 0.012;
+        this.pitch = Math.max(-0.55, Math.min(0.55, this.pitch + dy * 0.009));
+      };
+      this._onMouseUp = () => { this.dragging = false; };
+      this._onContextLost = (e) => {
+        e.preventDefault();
+        this.contextLost = true;
+        this._stopLoop();
+      };
+      this._onContextRestored = () => {
+        this.contextLost = false;
+        this.skinReady = false;
+        this.initGL();
+        if (this.lastTexUrl) this.loadTextureUrl(this.lastTexUrl);
+      };
+
+      this.canvas.addEventListener('mousedown', this._onMouseDown);
+      window.addEventListener('mousemove', this._onMouseMove);
+      window.addEventListener('mouseup', this._onMouseUp);
+      document.addEventListener('visibilitychange', this._onVisibility);
+      this.canvas.addEventListener('webglcontextlost', this._onContextLost, false);
+      this.canvas.addEventListener('webglcontextrestored', this._onContextRestored, false);
+
+      // Measure the canvas via ResizeObserver instead of forcing layout every frame
+      if (typeof ResizeObserver !== 'undefined') {
+        this.resizeObserver = new ResizeObserver((entries) => {
+          const r = entries[0] && entries[0].contentRect;
+          if (r) {
+            this.cssW = r.width;
+            this.cssH = r.height;
+          }
+        });
+        this.resizeObserver.observe(this.canvas);
+      }
+      const rect = this.canvas.getBoundingClientRect();
+      this.cssW = rect.width;
+      this.cssH = rect.height;
+
+      if (document.hidden) this.pauseReasons.add('document-hidden');
       this.initGL();
-      this.bindMouse();
+    }
+
+    get isPaused() {
+      return this.pauseReasons.size > 0;
+    }
+
+    pause(reason = 'manual') {
+      this.pauseReasons.add(reason);
+      this._stopLoop();
+    }
+
+    resume(reason = 'manual') {
+      this.pauseReasons.delete(reason);
+      if (!this.isPaused) this._startLoop();
+    }
+
+    _startLoop() {
+      if (this.rafId || this.destroyed || this.contextLost || !this.gl || this.isPaused) return;
+      this.rafId = requestAnimationFrame(this._render);
+    }
+
+    _stopLoop() {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
     }
 
     initGL() {
-      const gl = this.canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: false });
+      const gl = this.canvas.getContext('webgl', {
+        alpha: true,
+        antialias: true,
+        premultipliedAlpha: false,
+        powerPreference: 'low-power',
+        preserveDrawingBuffer: false
+      });
       if (!gl) return;
       this.gl = gl;
 
@@ -173,10 +257,19 @@
         gl.compileShader(s);
         return s;
       };
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
       const prog = gl.createProgram();
-      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
       gl.linkProgram(prog);
+      // Shaders are owned by the program after linking
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        this.gl = null;
+        return;
+      }
       gl.useProgram(prog);
       this.prog = prog;
 
@@ -188,6 +281,9 @@
         uModel: gl.getUniformLocation(prog, 'uModel'),
         uTex: gl.getUniformLocation(prog, 'uTex')
       };
+      gl.enableVertexAttribArray(this.loc.aPos);
+      gl.enableVertexAttribArray(this.loc.aNorm);
+      gl.enableVertexAttribArray(this.loc.aUv);
 
       const makeMesh = (geom) => {
         const bPos = gl.createBuffer();
@@ -205,21 +301,10 @@
         return { bPos, bNorm, bTex, bIdx, count: geom.idx.length };
       };
 
-      // Base + Outer overlay layers (Hat, Jacket, Sleeves, Pants)
-      this.parts = {
-        head: makeMesh(buildMcBox(8, 8, 8, 0, 0, 0, -4)),
-        hat: makeMesh(buildMcBox(8, 8, 8, 32, 0, 0.45, -4)),
-        body: makeMesh(buildMcBox(8, 12, 4, 16, 16, 0, 0)),
-        jacket: makeMesh(buildMcBox(8, 12, 4, 16, 32, 0.28, 0)),
-        rArm: makeMesh(buildMcBox(4, 12, 4, 40, 16, 0, 4)),
-        rSleeve: makeMesh(buildMcBox(4, 12, 4, 40, 32, 0.28, 4)),
-        lArm: makeMesh(buildMcBox(4, 12, 4, 32, 48, 0, 4)),
-        lSleeve: makeMesh(buildMcBox(4, 12, 4, 48, 48, 0.28, 4)),
-        rLeg: makeMesh(buildMcBox(4, 12, 4, 0, 16, 0, 6)),
-        rPants: makeMesh(buildMcBox(4, 12, 4, 0, 32, 0.26, 6)),
-        lLeg: makeMesh(buildMcBox(4, 12, 4, 16, 48, 0, 6)),
-        lPants: makeMesh(buildMcBox(4, 12, 4, 0, 48, 0.26, 6))
-      };
+      this.parts = {};
+      for (const [key, def] of Object.entries(PART_DEFS)) {
+        this.parts[key] = makeMesh(buildMcBox(...def));
+      }
 
       this.texture = gl.createTexture();
       gl.enable(gl.DEPTH_TEST);
@@ -227,42 +312,50 @@
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.clearColor(0, 0, 0, 0);
 
-      this.startLoop();
+      this._startLoop();
     }
 
     loadTextureUrl(url) {
+      if (!url) return;
+      this.lastTexUrl = url;
       if (!this.gl) return;
       const img = new Image();
       img.crossOrigin = 'anonymous';
+      img.decoding = 'async';
       img.onload = () => {
-        // Preserve full HD resolution (64x64, 128x128, 256x256, 512x512, 1024x1024)!
-        const size = Math.max(64, img.width);
+        if (this.destroyed || !this.gl || this.lastTexUrl !== url) return;
+        // Preserve full HD resolution (64x64, 128x128, 256x256, 512x512, 1024x1024)
+        const size = Math.max(64, Math.min(1024, img.width));
         const off = document.createElement('canvas');
         off.width = size;
         off.height = size;
         const ctx = off.getContext('2d');
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(img, 0, 0, img.width, img.height);
+        ctx.drawImage(img, 0, 0, size, size * (img.height / img.width));
 
         // Legacy 2:1 skin (64x32 or 128x64) -> copy limbs to bottom half at full resolution
         if (img.height * 2 === img.width) {
           const s = size / 64;
-          ctx.drawImage(img, 0, 16 * s, 16 * s, 16 * s, 16 * s, 48 * s, 16 * s, 16 * s);
-          ctx.drawImage(img, 40 * s, 16 * s, 16 * s, 16 * s, 32 * s, 48 * s, 16 * s, 16 * s);
+          ctx.drawImage(off, 0, 16 * s, 16 * s, 16 * s, 16 * s, 48 * s, 16 * s, 16 * s);
+          ctx.drawImage(off, 40 * s, 16 * s, 16 * s, 16 * s, 32 * s, 48 * s, 16 * s, 16 * s);
         }
 
         const gl = this.gl;
         this.isHd = size > 64;
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        // Nearest for classic 64x64 pixel art; Linear for HD 128+ skins for crisp smooth detail
         const filter = this.isHd ? gl.LINEAR : gl.NEAREST;
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, off);
+        off.width = 0;
+        off.height = 0;
         this.skinReady = true;
         if (this.fallbackImg) this.fallbackImg.classList.add('hidden');
+        // Draw at least one frame even while paused so the new skin is visible
+        if (this.isPaused) this._drawFrame(performance.now());
+        else this._startLoop();
       };
       img.src = url;
     }
@@ -284,107 +377,109 @@
       return this.walking;
     }
 
-    bindMouse() {
-      this.canvas.addEventListener('mousedown', (e) => {
-        this.dragging = true;
-        this.lastX = e.clientX;
-        this.lastY = e.clientY;
-      });
-      window.addEventListener('mousemove', (e) => {
-        if (!this.dragging) return;
-        const dx = e.clientX - this.lastX;
-        const dy = e.clientY - this.lastY;
-        this.lastX = e.clientX;
-        this.lastY = e.clientY;
-        this.yaw += dx * 0.012;
-        this.pitch = Math.max(-0.55, Math.min(0.55, this.pitch + dy * 0.009));
-      });
-      window.addEventListener('mouseup', () => { this.dragging = false; });
-    }
-
     drawPart(mesh, projView, model) {
       const gl = this.gl;
-      const mvp = mat4Mul(projView, model);
-      gl.uniformMatrix4fv(this.loc.uMvp, false, mvp);
+      gl.uniformMatrix4fv(this.loc.uMvp, false, mat4Mul(projView, model));
       gl.uniformMatrix4fv(this.loc.uModel, false, model);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.bPos);
-      gl.enableVertexAttribArray(this.loc.aPos);
       gl.vertexAttribPointer(this.loc.aPos, 3, gl.FLOAT, false, 0, 0);
-
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.bNorm);
-      gl.enableVertexAttribArray(this.loc.aNorm);
       gl.vertexAttribPointer(this.loc.aNorm, 3, gl.FLOAT, false, 0, 0);
-
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.bTex);
-      gl.enableVertexAttribArray(this.loc.aUv);
       gl.vertexAttribPointer(this.loc.aUv, 2, gl.FLOAT, false, 0, 0);
 
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.bIdx);
       gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
-    startLoop() {
-      const render = (now) => {
-        requestAnimationFrame(render);
-        const gl = this.gl;
-        if (!gl || !this.skinReady) return;
+    _render(now) {
+      this.rafId = 0;
+      if (this.destroyed || this.isPaused || this.contextLost) return;
+      // Advance the idle spin by real time so pauses don't cause a jump
+      const dt = this._lastFrameAt ? Math.min(0.1, (now - this._lastFrameAt) / 1000) : 0.016;
+      this._lastFrameAt = now;
+      if (!this.dragging) this.yaw += 0.24 * dt;
+      this._drawFrame(now);
+      this.rafId = requestAnimationFrame(this._render);
+    }
 
-        const rect = this.canvas.getBoundingClientRect();
-        if (rect.width < 10 || rect.height < 10) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.round(rect.width * dpr);
-        const h = Math.round(rect.height * dpr);
-        if (this.canvas.width !== w || this.canvas.height !== h) {
-          this.canvas.width = w;
-          this.canvas.height = h;
+    _drawFrame(now) {
+      const gl = this.gl;
+      if (!gl || !this.skinReady) return;
+      if (this.cssW < 10 || this.cssH < 10) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.round(this.cssW * dpr);
+      const h = Math.round(this.cssH * dpr);
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+
+      gl.viewport(0, 0, w, h);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      const t = now * 0.001;
+      const proj = mat4Perspective(0.56, w / h, 0.1, 200);
+      const view = mat4Translate(0, 2.2, -64);
+      const projView = mat4Mul(proj, view);
+
+      const root = mat4Mul(mat4RotX(this.pitch), mat4RotY(this.yaw));
+      const swing = this.walking ? Math.sin(t * 3.2) * 0.42 : Math.sin(t * 1.6) * 0.03;
+      const armIdle = 0.04 + Math.sin(t * 1.8) * 0.02;
+
+      const headM = mat4Mul(root, mat4Mul(mat4Translate(0, 6, 0), mat4RotY(Math.sin(t * 0.9) * 0.1)));
+      const bodyM = root;
+      const rArmM = mat4Mul(root, mat4Mul(mat4Translate(-6, 4, 0), mat4Mul(mat4RotZ(-armIdle), mat4RotX(swing))));
+      const lArmM = mat4Mul(root, mat4Mul(mat4Translate(6, 4, 0), mat4Mul(mat4RotZ(armIdle), mat4RotX(-swing))));
+      const rLegM = mat4Mul(root, mat4Mul(mat4Translate(-2, -6, 0), mat4RotX(-swing * 0.85)));
+      const lLegM = mat4Mul(root, mat4Mul(mat4Translate(2, -6, 0), mat4RotX(swing * 0.85)));
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      gl.uniform1i(this.loc.uTex, 0);
+
+      const p = this.parts;
+      this.drawPart(p.head, projView, headM);
+      this.drawPart(p.body, projView, bodyM);
+      this.drawPart(p.rArm, projView, rArmM);
+      this.drawPart(p.lArm, projView, lArmM);
+      this.drawPart(p.rLeg, projView, rLegM);
+      this.drawPart(p.lLeg, projView, lLegM);
+
+      this.drawPart(p.hat, projView, headM);
+      this.drawPart(p.jacket, projView, bodyM);
+      this.drawPart(p.rSleeve, projView, rArmM);
+      this.drawPart(p.lSleeve, projView, lArmM);
+      this.drawPart(p.rPants, projView, rLegM);
+      this.drawPart(p.lPants, projView, lLegM);
+    }
+
+    destroy() {
+      this.destroyed = true;
+      this._stopLoop();
+      this.canvas.removeEventListener('mousedown', this._onMouseDown);
+      window.removeEventListener('mousemove', this._onMouseMove);
+      window.removeEventListener('mouseup', this._onMouseUp);
+      document.removeEventListener('visibilitychange', this._onVisibility);
+      this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+      this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
+      if (this.resizeObserver) this.resizeObserver.disconnect();
+      const gl = this.gl;
+      if (gl) {
+        for (const m of Object.values(this.parts || {})) {
+          gl.deleteBuffer(m.bPos);
+          gl.deleteBuffer(m.bNorm);
+          gl.deleteBuffer(m.bTex);
+          gl.deleteBuffer(m.bIdx);
         }
-
-        gl.viewport(0, 0, w, h);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-        const t = now * 0.001;
-        if (!this.dragging) {
-          this.yaw += 0.004;
-        }
-
-        const proj = mat4Perspective(0.56, w / h, 0.1, 200);
-        // Properly centered so full character (y=-18..+14) fits cleanly without clipping shoes
-        const view = mat4Translate(0, 2.2, -64);
-        const projView = mat4Mul(proj, view);
-
-        const root = mat4Mul(mat4RotX(this.pitch), mat4RotY(this.yaw));
-        const swing = this.walking ? Math.sin(t * 3.2) * 0.42 : Math.sin(t * 1.6) * 0.03;
-        const armIdle = 0.04 + Math.sin(t * 1.8) * 0.02;
-
-        const headM = mat4Mul(root, mat4Mul(mat4Translate(0, 6, 0), mat4RotY(Math.sin(t * 0.9) * 0.1)));
-        const bodyM = mat4Mul(root, mat4Translate(0, 0, 0));
-        const rArmM = mat4Mul(root, mat4Mul(mat4Translate(-6, 4, 0), mat4Mul(mat4RotZ(-armIdle), mat4RotX(swing))));
-        const lArmM = mat4Mul(root, mat4Mul(mat4Translate(6, 4, 0), mat4Mul(mat4RotZ(armIdle), mat4RotX(-swing))));
-        const rLegM = mat4Mul(root, mat4Mul(mat4Translate(-2, -6, 0), mat4RotX(-swing * 0.85)));
-        const lLegM = mat4Mul(root, mat4Mul(mat4Translate(2, -6, 0), mat4RotX(swing * 0.85)));
-
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.uniform1i(this.loc.uTex, 0);
-
-        // Draw base opaque body first
-        this.drawPart(this.parts.head, projView, headM);
-        this.drawPart(this.parts.body, projView, bodyM);
-        this.drawPart(this.parts.rArm, projView, rArmM);
-        this.drawPart(this.parts.lArm, projView, lArmM);
-        this.drawPart(this.parts.rLeg, projView, rLegM);
-        this.drawPart(this.parts.lLeg, projView, lLegM);
-
-        // Draw 2nd outer layers (hat, jacket, sleeves, pants)
-        this.drawPart(this.parts.hat, projView, headM);
-        this.drawPart(this.parts.jacket, projView, bodyM);
-        this.drawPart(this.parts.rSleeve, projView, rArmM);
-        this.drawPart(this.parts.lSleeve, projView, lArmM);
-        this.drawPart(this.parts.rPants, projView, rLegM);
-        this.drawPart(this.parts.lPants, projView, lLegM);
-      };
-      requestAnimationFrame(render);
+        if (this.texture) gl.deleteTexture(this.texture);
+        if (this.prog) gl.deleteProgram(this.prog);
+        const lose = gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();
+      }
+      this.gl = null;
     }
   }
 

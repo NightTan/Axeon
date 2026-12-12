@@ -1,36 +1,81 @@
-/* Component: LaunchBar (4-step progress + RAM 8/12/16GB + 3-state Play Button) */
+/* Component: LaunchBar (4-step Sync → Java → Forge → Launch + speed + cancel) */
 .launch-bar {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   padding: 14px 16px;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 18px;
   flex-wrap: wrap;
 }
+.launch-bar[data-state="preparing"] { border-color: rgba(45, 212, 191, 0.35); }
+.launch-bar[data-state="running"] { border-color: rgba(52, 211, 153, 0.35); }
+
 .lb-progress-col {
   flex: 1;
-  min-width: 270px;
+  min-width: 300px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 9px;
 }
+
+/* Step indicator */
 .lb-steps {
+  list-style: none;
   display: flex;
   align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--muted);
+  gap: 6px;
+  min-width: 0;
 }
-.lb-step { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; transition: 0.2s; }
-.lb-step .dot { width: 6px; height: 6px; border-radius: 50%; background: #334155; }
-.lb-step.active { color: var(--accent); font-weight: 700; }
-.lb-step.active .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
-.lb-step.done { color: #cbd5e1; }
-.lb-step.done .dot { background: var(--ok); }
+.lb-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.lb-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: #0B1318;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  transition: background-color 0.2s var(--ease), border-color 0.2s var(--ease), color 0.2s var(--ease);
+}
+.lb-label { display: flex; flex-direction: column; font-size: 12px; font-weight: 600; line-height: 1.15; }
+.lb-label small { font-size: 9.5px; font-weight: 500; color: var(--muted-2); white-space: nowrap; }
+.lb-connector {
+  flex: 1;
+  min-width: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background-color 0.25s var(--ease);
+}
+.lb-connector.done { background: rgba(52, 211, 153, 0.6); }
 
+.lb-step.active { color: var(--accent); }
+.lb-step.active .lb-num {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #061418;
+}
+.lb-step.done { color: var(--text-2); }
+.lb-step.done .lb-num {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: var(--ok);
+}
+.lb-step.error { color: #fda4af; }
+.lb-step.error .lb-num { background: var(--danger-soft); border-color: rgba(244, 63, 94, 0.6); color: #fda4af; }
+
+/* Progress track: fill animates via transform (compositor only, no layout) */
 .lb-track {
   height: 7px;
   border-radius: 999px;
@@ -40,10 +85,13 @@
 }
 .lb-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--accent), #38bdf8);
-  transition: width 0.25s ease;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 0.22s var(--ease);
+  will-change: transform;
 }
 .lb-meta {
   display: flex;
@@ -58,9 +106,17 @@
   white-space: normal;
   word-break: break-word;
   line-height: 1.35;
-  color: #cbd5e1;
+  color: var(--text-2);
 }
-.lb-pct { font-weight: 700; color: var(--accent); white-space: nowrap; }
+.lb-meta-right { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.lb-speed {
+  font-weight: 600;
+  color: var(--event);
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--event-soft);
+}
+.lb-pct { font-weight: 700; color: var(--accent); white-space: nowrap; min-width: 36px; text-align: right; }
 
 /* Quick RAM Selector 8 / 12 / 16 GB */
 .lb-ram-col { display: flex; flex-direction: column; gap: 5px; }
@@ -83,18 +139,21 @@
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: 0.15s;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
 }
-.ram-opt:hover { color: #fff; }
+.ram-opt:hover:not(:disabled) { color: #fff; }
 .ram-opt.active { background: var(--accent); color: #061418; font-weight: 700; }
+.ram-opt:disabled { opacity: 0.35; cursor: not-allowed; }
 
-/* 3-State Play Button: ready / preparing / running */
+/* Play + cancel */
+.lb-action-col { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+
 .play-cta {
   font-family: var(--font);
-  min-width: 168px;
+  min-width: 172px;
   height: 48px;
   padding: 0 22px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 11px;
   font-size: 14.5px;
   font-weight: 700;
@@ -103,33 +162,51 @@
   justify-content: center;
   gap: 9px;
   cursor: pointer;
-  transition: 0.18s ease;
+  transition: background-color 0.18s var(--ease), transform 0.18s var(--ease), filter 0.18s var(--ease);
 }
 .play-cta.state-ready {
   background: linear-gradient(135deg, var(--accent), #22d3ee);
   color: #051317;
-  box-shadow: 0 8px 24px rgba(45, 212, 191, 0.28);
+  box-shadow: 0 8px 22px rgba(45, 212, 191, 0.24);
 }
-.play-cta.state-ready:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.play-cta.state-ready:hover { filter: brightness(1.07); transform: translateY(-1px); }
+.play-cta.state-ready:active { transform: translateY(0); }
 
 .play-cta.state-preparing {
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(45, 212, 191, 0.22));
-  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: #12221F;
+  border-color: rgba(251, 191, 36, 0.5);
   color: #fde68a;
   cursor: wait;
 }
 .play-cta.state-running {
-  background: rgba(52, 211, 153, 0.16);
-  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.5);
   color: #6ee7b7;
   cursor: default;
 }
+
+.lb-cancel {
+  font-family: var(--font);
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: var(--danger-soft);
+  color: #fda4af;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+.lb-cancel:hover:not(:disabled) { background: var(--danger); color: #fff; }
+.lb-cancel:disabled { opacity: 0.5; cursor: wait; }
+
 .spin-icon {
   width: 15px;
   height: 15px;
   border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
+  will-change: transform;
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }

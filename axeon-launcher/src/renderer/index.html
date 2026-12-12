@@ -20,19 +20,22 @@
     <div class="tb-left">
       <img src="assets/logo.png" class="tb-logo" alt="Avasan" />
       <span id="tbTitle" class="tb-name">Avasan Project</span>
-      <span id="appVerBadge" class="tb-ver">v1.8.3</span>
+      <span id="appVerBadge" class="tb-ver">v1.9.0</span>
     </div>
 
     <div class="tb-center">
       <div id="hudServerPill" class="tb-telemetry" title="คลิกเพื่อเช็คสถานะเซิร์ฟเวอร์ใหม่">
         <span id="statusDot" class="pulse-dot"></span>
         <span id="statusText">กำลังเช็ค...</span>
+        <span class="tb-sep"></span>
         <span id="tbPingText">ปิง - ms</span>
+        <span class="tb-sep"></span>
         <span id="playersText">0/60 คน</span>
       </div>
     </div>
 
     <div class="tb-right">
+      <span id="ecoBadge" class="tb-eco hidden" title="Launcher หยุดการทำงานเบื้องหลังเพื่อคืนทรัพยากรให้เกม">ECO</span>
       <button id="btnAccountChip" class="tb-account" title="จัดการบัญชีผู้เล่น">
         <img id="topAvatar" class="tb-avatar hidden" alt="" />
         <span id="topAccountName">เข้าสู่ระบบ</span>
@@ -82,18 +85,6 @@
 
     <!-- Main Center Content -->
     <main class="main-viewport">
-      <!-- Crash Helper Banner -->
-      <div id="crashBanner" class="crash-card hidden">
-        <div>
-          <div id="crashTitle" class="crash-title">ตัวเกมปิดตัวลงผิดปกติ</div>
-          <div id="crashAdvice" class="muted">ลองกดคัดลอก Log ส่งให้แอดมินตรวจสอบ</div>
-        </div>
-        <div class="btn-group">
-          <button id="btnCopyCrashLog" class="btn btn-accent btn-xs">คัดลอก Log ส่งแอดมิน</button>
-          <button id="btnDismissCrash" class="btn btn-ghost btn-xs">ปิด</button>
-        </div>
-      </div>
-
       <!-- TAB: HOME (ภาพรวม) -->
       <section id="tab-home" class="tab-panel active">
         <!-- Component: HeroBanner -->
@@ -128,18 +119,24 @@
         </div>
 
         <!-- Component: LaunchBar -->
-        <div class="launch-bar" data-component="LaunchBar">
+        <div id="launchBar" class="launch-bar" data-component="LaunchBar">
           <div class="lb-progress-col">
-            <div class="lb-steps">
-              <span class="lb-step" data-step="1"><span class="dot"></span>ตรวจไฟล์มอด</span>
-              <span class="lb-step" data-step="2"><span class="dot"></span>ดาวน์โหลดอัปเดต</span>
-              <span class="lb-step" data-step="3"><span class="dot"></span>ซิงก์ config</span>
-              <span class="lb-step active" data-step="4"><span class="dot"></span>พร้อมเล่น</span>
-            </div>
+            <ol class="lb-steps" aria-label="ขั้นตอนการเปิดเกม">
+              <li class="lb-step" data-step="1"><span class="lb-num">1</span><span class="lb-label">Sync<small>ซิงก์มอด</small></span></li>
+              <li class="lb-connector"></li>
+              <li class="lb-step" data-step="2"><span class="lb-num">2</span><span class="lb-label">Java<small>รันไทม์</small></span></li>
+              <li class="lb-connector"></li>
+              <li class="lb-step" data-step="3"><span class="lb-num">3</span><span class="lb-label">Forge<small>ตัวโหลดมอด</small></span></li>
+              <li class="lb-connector"></li>
+              <li class="lb-step" data-step="4"><span class="lb-num">4</span><span class="lb-label">Launch<small>เปิดเกม</small></span></li>
+            </ol>
             <div class="lb-track"><div id="progressFill" class="lb-fill"></div></div>
             <div class="lb-meta">
               <span id="progressText" class="lb-status-text">พร้อมเข้าสู่เซิร์ฟเวอร์</span>
-              <span id="progressPct" class="lb-pct">100%</span>
+              <span class="lb-meta-right">
+                <span id="progressSpeed" class="lb-speed hidden">0.0 MB/s</span>
+                <span id="progressPct" class="lb-pct">100%</span>
+              </span>
             </div>
           </div>
 
@@ -152,10 +149,13 @@
             </div>
           </div>
 
-          <button id="btnPlay" class="play-cta state-ready">
-            <span id="playBtnIcon">▶</span>
-            <span id="playBtnLabel">เข้าสู่เกม</span>
-          </button>
+          <div class="lb-action-col">
+            <button id="btnPlay" class="play-cta state-ready">
+              <span id="playBtnIcon">▶</span>
+              <span id="playBtnLabel">เข้าสู่เกม</span>
+            </button>
+            <button id="btnCancelLaunch" class="lb-cancel hidden" title="ยกเลิกการเปิดเกม">ยกเลิก</button>
+          </div>
         </div>
 
         <!-- Bottom Overview Grid: NewsList + ServerStatusCard + ModpackCard -->
@@ -174,7 +174,7 @@
             <div class="panel-card" data-component="ServerStatusCard">
               <div class="card-head">
                 <h2>สถานะเซิร์ฟเวอร์</h2>
-                <span id="serverHealthTag" class="card-link">กำลังเช็ค...</span>
+                <span id="serverHealthTag" class="card-tag">กำลังเช็ค...</span>
               </div>
               <div id="pingBars" class="ping-bars"></div>
               <div class="status-metrics">
@@ -197,7 +197,7 @@
             <div class="panel-card" data-component="ModpackCard">
               <div class="card-head">
                 <h2>Modpack</h2>
-                <span id="mpSyncBadge" class="muted small">อัตโนมัติ</span>
+                <span id="mpSyncBadge" class="card-tag">อัตโนมัติ</span>
               </div>
               <div id="modpackMeta" class="modpack-meta">
                 ไฟล์แพ็กเกม: กำลังตรวจสอบ...<br />
@@ -229,7 +229,7 @@
         <div class="panel-top">
           <div>
             <h2>ตั้งค่าตัวรันเชอร์</h2>
-            <p class="muted">ปรับ RAM, Java และการสำรองปุ่มกดผู้เล่น</p>
+            <p class="muted">ปรับ RAM, ประสิทธิภาพ, Java และการสำรองปุ่มกดผู้เล่น</p>
           </div>
           <div class="btn-group">
             <button id="btnBackupOptions" class="btn btn-ghost">สำรองปุ่มกด</button>
@@ -240,25 +240,99 @@
             <button id="btnSaveSettings" class="btn btn-accent">บันทึกการตั้งค่า</button>
           </div>
         </div>
+
         <div class="settings-grid">
-          <div class="panel-card">
-            <label for="ramSlider">จัดสรร RAM: <strong id="ramValue">8 GB</strong> <span id="ramSystemHint" class="ram-hint"></span></label>
-            <input id="ramSlider" type="range" min="2" max="16" step="1" value="8" style="margin:8px 0;" />
-            <p id="ramWarning" class="muted small">ระบบตั้งค่าเริ่มต้นตาม RAM เครื่องให้อัตโนมัติ</p>
+          <!-- Smart RAM -->
+          <div class="panel-card span-2">
+            <div class="set-head">
+              <label for="ramSlider" class="set-title">จัดสรร RAM ให้เกม: <strong id="ramValue">8 GB</strong></label>
+              <span id="ramSystemHint" class="ram-hint"></span>
+            </div>
+            <input id="ramSlider" type="range" min="2" max="16" step="1" value="8" />
+            <div class="ram-bar" aria-hidden="true">
+              <div id="ramBarOs" class="ram-seg-os"></div>
+              <div id="ramBarMc" class="ram-seg-mc"></div>
+              <div id="ramBarFree" class="ram-seg-free"></div>
+            </div>
+            <div class="ram-legend">
+              <span><i class="lg lg-os"></i>Windows สำรอง <b id="ramLegOs">4 GB</b></span>
+              <span><i class="lg lg-mc"></i>Minecraft <b id="ramLegMc">8 GB</b></span>
+              <span><i class="lg lg-free"></i>ว่าง <b id="ramLegFree">4 GB</b></span>
+            </div>
+            <p id="ramWarning" class="ram-warning">ระบบตั้งค่าเริ่มต้นตาม RAM เครื่องให้อัตโนมัติ</p>
           </div>
+
+          <!-- Performance preset -->
           <div class="panel-card">
-            <label for="inputJavaPath">ตำแหน่งไฟล์ Java (เว้นว่างให้ระบบโหลด Java 17 เอง)</label>
-            <div class="input-row" style="margin-top:8px;">
+            <div class="set-title">พรีเซ็ตประสิทธิภาพ (JVM)</div>
+            <div class="choice-list" role="radiogroup">
+              <label class="choice">
+                <input type="radio" name="perfPreset" value="balanced" />
+                <span class="choice-body"><b>Balanced (G1GC)</b><small>สมดุล ลื่นและเปิดไว เหมาะกับเครื่องส่วนใหญ่</small></span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="perfPreset" value="lowspec" />
+                <span class="choice-body"><b>Low-Spec Safe</b><small>จำกัด RAM ให้ Windows เหลืออย่างน้อย 4 GB กันเครื่องค้าง</small></span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="perfPreset" value="highfps" />
+                <span class="choice-body"><b>High-FPS</b><small>GC pause ต่ำสุด + จองแรมล่วงหน้า (เครื่อง RAM 16 GB ขึ้นไป)</small></span>
+              </label>
+            </div>
+          </div>
+
+          <!-- On game launch -->
+          <div class="panel-card">
+            <div class="set-title">เมื่อเปิดเกมแล้ว</div>
+            <div class="choice-list" role="radiogroup">
+              <label class="choice">
+                <input type="radio" name="onGameLaunch" value="tray" />
+                <span class="choice-body"><b>พับไว้ที่ถาดระบบ &amp; หยุด UI</b><small>แนะนำ • ยังตรวจจับเกมแครชและสำรองปุ่มกดได้</small></span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="onGameLaunch" value="close" />
+                <span class="choice-body"><b>ปิด Launcher ทันที</b><small>ดีที่สุดสำหรับเครื่องสเปกต่ำ (ไม่มีหน้าต่างแจ้งแครช / Discord สถานะ)</small></span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="onGameLaunch" value="minimize" />
+                <span class="choice-body"><b>ย่อหน้าต่าง</b><small>แบบเดิม ย่อลงแถบงาน</small></span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Java -->
+          <div class="panel-card">
+            <label for="inputJavaPath" class="set-title">ตำแหน่งไฟล์ Java</label>
+            <p class="muted small set-sub">เว้นว่างให้ระบบโหลด Java 17 เองอัตโนมัติ (แนะนำ)</p>
+            <div class="input-row">
               <input id="inputJavaPath" type="text" placeholder="อัตโนมัติ (แนะนำ)" />
               <button id="btnBrowseJava" class="btn btn-ghost">เลือกไฟล์</button>
             </div>
           </div>
+
+          <!-- Toggles -->
           <div class="panel-card">
-            <label class="check-row">
-              <input id="chkAutoJoin" type="checkbox" checked />
-              <span>เข้าเซิร์ฟเวอร์อัตโนมัติทันทีที่เปิดเกม (Quick Play)</span>
-            </label>
+            <div class="set-title">ตัวเลือกเพิ่มเติม</div>
+            <div class="toggle-list">
+              <label class="check-row">
+                <input id="chkAutoJoin" type="checkbox" checked />
+                <span>เข้าเซิร์ฟเวอร์อัตโนมัติทันทีที่เปิดเกม (Quick Play)</span>
+              </label>
+              <label class="check-row">
+                <input id="chkBoostPriority" type="checkbox" checked />
+                <span>เพิ่มความสำคัญของเกมใน Windows (AboveNormal)</span>
+              </label>
+              <label class="check-row">
+                <input id="chkDisableHwAccel" type="checkbox" />
+                <span>ปิด Hardware Acceleration ของ Launcher (การ์ดจอ VRAM น้อย)</span>
+              </label>
+            </div>
+            <div id="hwAccelNotice" class="restart-notice hidden">
+              <span>ต้องรีสตาร์ต Launcher เพื่อให้มีผล</span>
+              <button id="btnRelaunch" class="btn btn-accent btn-xs">รีสตาร์ตตอนนี้</button>
+            </div>
           </div>
+
           <div class="hidden">
             <select id="selectLoader"><option value="forge">Forge</option><option value="fabric">Fabric</option><option value="vanilla">Vanilla</option></select>
             <input id="inputLoaderVersion" type="text" />
@@ -276,9 +350,10 @@
         <div class="panel-top">
           <div>
             <h2>คอนโซลและบันทึกการทำงาน</h2>
-            <p class="muted">ซ่อนโทเค็นบัญชีอัตโนมัติ ปลอดภัยเมื่อคัดลอกส่งแอดมิน</p>
+            <p class="muted">ซ่อนโทเค็นบัญชีอัตโนมัติ • แสดง 400 บรรทัดล่าสุด</p>
           </div>
           <div class="btn-group">
+            <button id="btnOpenLogsFolder" class="btn btn-ghost">เปิดโฟลเดอร์ Log</button>
             <button id="btnCopyAllLogs" class="btn btn-ghost">คัดลอก Log</button>
             <button id="btnClearLogs" class="btn btn-ghost">ล้างคอนโซล</button>
           </div>
@@ -308,8 +383,8 @@
       <!-- Component: OnlinePlayers -->
       <div class="panel-card" data-component="OnlinePlayers">
         <div class="card-head">
-          <h2>ออนไลน์ตอนนี้ <span id="prCount" style="color:var(--accent)">0</span></h2>
-          <button id="btnRefreshPing" class="card-link">↻</button>
+          <h2>ออนไลน์ตอนนี้ <span id="prCount" class="accent-num">0</span></h2>
+          <button id="btnRefreshPing" class="card-link" title="รีเฟรช">↻</button>
         </div>
         <div id="onlinePlayersList" class="online-list">
           <div class="muted small">กำลังโหลดรายชื่อ...</div>
@@ -338,7 +413,7 @@
     <div class="sb-right">
       <button id="sbDiscord" class="sb-link" title="สถานะการเชื่อมต่อ Discord Rich Presence (คลิกเพื่อเชื่อมต่อใหม่)">Discord: กำลังเช็ก...</button>
       <button id="btnOpenLogsBar" class="sb-link">เปิดล็อก</button>
-      <span id="sbVersion">Launcher v1.8.3 • ล่าสุด</span>
+      <span id="sbVersion">Launcher v1.9.0 • ล่าสุด</span>
     </div>
   </footer>
 
@@ -361,11 +436,41 @@
         <div class="profile-row">
           <img id="playerAvatar" class="avatar" alt="" />
           <div>
-            <div id="playerName" style="font-weight:700;font-size:14px;">Player</div>
+            <div id="playerName" class="profile-name">Player</div>
             <div id="playerType" class="muted">Microsoft Account</div>
           </div>
         </div>
         <button id="btnLogout" class="btn btn-danger btn-full">ออกจากระบบ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Crash Modal -->
+  <div id="crashModal" class="modal-overlay hidden" role="dialog" aria-labelledby="crashTitle">
+    <div class="modal-card crash-modal">
+      <div class="crash-head">
+        <div class="crash-icon">!</div>
+        <div>
+          <div class="crash-kicker">เกมปิดตัวผิดปกติ • <span id="crashCode">exit code -</span></div>
+          <h3 id="crashTitle" class="crash-title">ตัวเกมปิดตัวลงผิดปกติ</h3>
+        </div>
+        <button id="btnCloseCrash" class="tb-win-btn" title="ปิด">✕</button>
+      </div>
+      <div class="crash-grid">
+        <div class="crash-box">
+          <div class="crash-label">สาเหตุที่คาดว่า</div>
+          <div id="crashCause" class="crash-text">-</div>
+        </div>
+        <div class="crash-box crash-box-advice">
+          <div class="crash-label">วิธีแก้ไข</div>
+          <div id="crashAdvice" class="crash-text">-</div>
+        </div>
+      </div>
+      <div class="crash-label">บรรทัดสำคัญจาก Log <span id="crashReportName" class="muted small"></span></div>
+      <pre id="crashKeyLines" class="crash-lines"></pre>
+      <div class="crash-actions">
+        <button id="btnOpenLogsCrash" class="btn btn-ghost">เปิดโฟลเดอร์ Log</button>
+        <button id="btnCopyCrashLog" class="btn btn-accent">คัดลอกรายงาน</button>
       </div>
     </div>
   </div>

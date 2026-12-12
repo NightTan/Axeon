@@ -26,7 +26,7 @@
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  transition: 0.16s ease;
+  transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease);
 }
 .nav-btn svg { width: 19px; height: 19px; }
 .nav-btn:hover { background: rgba(255, 255, 255, 0.04); color: #e2e8f0; }

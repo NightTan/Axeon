@@ -1,14 +1,23 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Each subscription returns an unsubscribe function so the renderer never leaks listeners
+function subscribe(channel, cb) {
+  const handler = (_e, payload) => cb(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 contextBridge.exposeInMainWorld('launcherAPI', {
   getConfig: () => ipcRenderer.invoke('app:get-config'),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+  relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
   getSystemRamInfo: () => ipcRenderer.invoke('system:get-ram-info'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   selectJavaPath: () => ipcRenderer.invoke('dialog:select-java'),
   openInstanceFolder: () => ipcRenderer.invoke('folder:open-instance'),
   openModsFolder: () => ipcRenderer.invoke('folder:open-mods'),
+  openLogsFolder: () => ipcRenderer.invoke('folder:open-logs'),
   repairInstance: () => ipcRenderer.invoke('instance:repair'),
   backupOptions: () => ipcRenderer.invoke('instance:backup-options'),
   restoreOptions: () => ipcRenderer.invoke('instance:restore-options'),
@@ -36,15 +45,21 @@ contextBridge.exposeInMainWorld('launcherAPI', {
   toggleMod: (fileName) => ipcRenderer.invoke('mods:toggle', fileName),
   deleteMod: (fileName) => ipcRenderer.invoke('mods:delete', fileName),
   launchGame: () => ipcRenderer.invoke('game:launch'),
+  cancelLaunch: () => ipcRenderer.invoke('game:cancel'),
+  getEcoMode: () => ipcRenderer.invoke('game:get-eco-mode'),
+  getRecentGameLogs: () => ipcRenderer.invoke('logs:get-recent'),
   checkAppUpdate: () => ipcRenderer.invoke('updater:check'),
   installAppUpdate: () => ipcRenderer.invoke('updater:install'),
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   closeWindow: () => ipcRenderer.send('window:close'),
-  onLog: (cb) => ipcRenderer.on('launcher:log', (_e, msg) => cb(msg)),
-  onProgress: (cb) => ipcRenderer.on('launcher:progress', (_e, data) => cb(data)),
-  onGameState: (cb) => ipcRenderer.on('launcher:game-state', (_e, state) => cb(state)),
-  onCrashReport: (cb) => ipcRenderer.on('launcher:crash', (_e, report) => cb(report)),
-  onRemoteMeta: (cb) => ipcRenderer.on('launcher:remote-meta', (_e, meta) => cb(meta)),
-  onUpdateStatus: (cb) => ipcRenderer.on('updater:status', (_e, payload) => cb(payload)),
-  onDiscordStatus: (cb) => ipcRenderer.on('discord:status', (_e, status) => cb(status))
+  onLogBatch: (cb) => subscribe('launcher:log-batch', cb),
+  onProgress: (cb) => subscribe('launcher:progress', cb),
+  onNetSpeed: (cb) => subscribe('launcher:net-speed', cb),
+  onGameState: (cb) => subscribe('launcher:game-state', cb),
+  onEcoMode: (cb) => subscribe('game:eco-mode', cb),
+  onTrayLaunch: (cb) => subscribe('tray:launch', cb),
+  onCrashReport: (cb) => subscribe('launcher:crash', cb),
+  onRemoteMeta: (cb) => subscribe('launcher:remote-meta', cb),
+  onUpdateStatus: (cb) => subscribe('updater:status', cb),
+  onDiscordStatus: (cb) => subscribe('discord:status', cb)
 });

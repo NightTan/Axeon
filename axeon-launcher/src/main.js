@@ -1,8 +1,19 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, nativeImage } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  shell,
+  safeStorage,
+  clipboard,
+  nativeImage,
+  Tray,
+  Menu
+} = require('electron');
 const { pathToFileURL } = require('url');
 const os = require('os');
 const fs = require('fs');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const { Client, Authenticator } = require('minecraft-launcher-core');
@@ -13,29 +24,149 @@ const { pingMinecraftServer } = require('./serverPing');
 const { DiscordRpcClient } = require('./discordRpc');
 const { startGameTitleWatcher } = require('./windowTitleWatcher');
 const { ensureJava17 } = require('./javaManager');
+const { getTotalBytesReceived, addReceivedBytes, makeAbortError } = require('./httpUtil');
 
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+const CONFIG_PATH = path.join(__dirname, '..', 'launcher.config.json');
+const LOGO_PATH = path.join(__dirname, 'renderer', 'assets', 'logo.png');
+const LOG_FLUSH_MS = 200;
+const LOG_QUEUE_MAX = 1000;
+const GAME_LOG_RING_MAX = 200;
+const PROGRESS_THROTTLE_MS = 100;
+const SPEED_SAMPLE_MS = 500;
+
+const LAUNCH_MODES = ['tray', 'close', 'minimize'];
+const PERF_PRESETS = ['balanced', 'lowspec', 'highfps'];
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
 let mainWindow = null;
+let tray = null;
+let trayBalloonShown = false;
 let currentAuth = null;
 let isLaunching = false;
+let gameRunning = false;
+let launchCtx = null;
+let activeSync = null;
 let lastModSyncAt = 0;
 let discordRpc = null;
 let titleWatcher = null;
+let isQuitting = false;
 
-const CONFIG_PATH = path.join(__dirname, '..', 'launcher.config.json');
+// ---------------------------------------------------------------------------
+// Early startup (must run before app 'ready')
+// ---------------------------------------------------------------------------
+function readRawSavedSettings() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'launcher-settings.json'), 'utf8'));
+  } catch (_) {
+    return {};
+  }
+}
 
-let recentGameLogs = [];
+const earlySettings = readRawSavedSettings();
+if (earlySettings.disableHwAccel === true) {
+  app.disableHardwareAcceleration();
+}
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+// ---------------------------------------------------------------------------
+// System / RAM helpers
+// ---------------------------------------------------------------------------
 function getSystemRamInfo() {
-  const totalRamGb = Math.max(4, Math.round(os.totalmem() / (1024 ** 3)));
+  const totalRamGb = Math.max(2, Math.round(os.totalmem() / (1024 ** 3)));
+  const freeRamGb = Math.max(0, Math.round((os.freemem() / (1024 ** 3)) * 10) / 10);
+  const osReserveGb = totalRamGb <= 8 ? 3 : 4;
   let recommendedRamGb = 6;
   if (totalRamGb <= 8) recommendedRamGb = 4;
   else if (totalRamGb <= 12) recommendedRamGb = 6;
   else if (totalRamGb <= 20) recommendedRamGb = 8;
   else recommendedRamGb = 10;
-  const maxSafeRamGb = Math.max(4, Math.min(16, totalRamGb - 2));
-  return { totalRamGb, recommendedRamGb, maxSafeRamGb };
+  recommendedRamGb = Math.max(2, Math.min(recommendedRamGb, totalRamGb - osReserveGb));
+  const maxSafeRamGb = Math.max(2, Math.min(32, totalRamGb - 2));
+  return { totalRamGb, freeRamGb, osReserveGb, recommendedRamGb, maxSafeRamGb };
 }
 
+/** Final heap size actually passed to Java (also used as -Xms to avoid heap resize stutters). */
+function computeEffectiveRamGb(settings) {
+  const info = getSystemRamInfo();
+  let ram = Math.round(Number(settings.ramGb) || info.recommendedRamGb);
+  ram = Math.max(2, Math.min(32, ram));
+  if (settings.perfPreset === 'lowspec') {
+    // Always leave at least 4 GB for Windows + background apps
+    ram = Math.min(ram, Math.max(2, info.totalRamGb - 4));
+  }
+  ram = Math.min(ram, info.maxSafeRamGb);
+  return ram;
+}
+
+function buildPerformanceJvmArgs(ramGb, preset) {
+  const common = [
+    '-XX:+UseG1GC',
+    '-XX:+ParallelRefProcEnabled',
+    '-XX:+UnlockExperimentalVMOptions',
+    '-XX:+DisableExplicitGC',
+    '-XX:+UseStringDeduplication',
+    '-XX:+PerfDisableSharedMem',
+    '-XX:SurvivorRatio=32',
+    '-XX:MaxTenuringThreshold=1',
+    '-XX:G1HeapWastePercent=5',
+    '-XX:G1MixedGCCountTarget=4',
+    '-XX:G1MixedGCLiveThresholdPercent=90',
+    '-XX:G1RSetUpdatingPauseTimePercent=5'
+  ];
+
+  if (preset === 'lowspec') {
+    return [
+      ...common,
+      '-XX:MaxGCPauseMillis=100',
+      '-XX:G1NewSizePercent=20',
+      '-XX:G1MaxNewSizePercent=30',
+      `-XX:G1HeapRegionSize=${ramGb >= 6 ? '8M' : '4M'}`,
+      '-XX:G1ReservePercent=15',
+      '-XX:InitiatingHeapOccupancyPercent=20',
+      '-XX:ReservedCodeCacheSize=256M'
+    ];
+  }
+
+  if (preset === 'highfps') {
+    return [
+      ...common,
+      '-XX:MaxGCPauseMillis=37',
+      '-XX:+AlwaysPreTouch',
+      '-XX:G1NewSizePercent=40',
+      '-XX:G1MaxNewSizePercent=50',
+      `-XX:G1HeapRegionSize=${ramGb >= 12 ? '32M' : '16M'}`,
+      '-XX:G1ReservePercent=15',
+      '-XX:InitiatingHeapOccupancyPercent=20',
+      '-XX:ReservedCodeCacheSize=400M',
+      '-XX:+UseNUMA'
+    ];
+  }
+
+  // balanced (default): Aikar-style G1 flags, no AlwaysPreTouch so launch stays fast
+  return [
+    ...common,
+    '-XX:MaxGCPauseMillis=50',
+    '-XX:G1NewSizePercent=30',
+    '-XX:G1MaxNewSizePercent=40',
+    `-XX:G1HeapRegionSize=${ramGb >= 8 ? '16M' : '8M'}`,
+    '-XX:G1ReservePercent=20',
+    '-XX:InitiatingHeapOccupancyPercent=15',
+    '-XX:ReservedCodeCacheSize=320M'
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Auth session persistence
+// ---------------------------------------------------------------------------
 function getAuthSessionPath() {
   return path.join(app.getPath('userData'), 'auth-session.bin');
 }
@@ -78,6 +209,9 @@ function clearAuthSession() {
   } catch (_) {}
 }
 
+// ---------------------------------------------------------------------------
+// Keybind / options backup
+// ---------------------------------------------------------------------------
 function getOptionsBackupDir() {
   return path.join(app.getPath('userData'), 'options-backup');
 }
@@ -161,34 +295,134 @@ function importVanillaOptions(instanceDir) {
   return count;
 }
 
-function analyzeCrash(code, lines) {
-  const joined = (lines || []).join('\n');
-  let title = `ตัวเกมปิดตัวลงผิดปกติ (exit code: ${code})`;
-  let advice = 'กดปุ่มคัดลอก Log ด้านขวาแล้วส่งให้แอดมินใน Discord เพื่อช่วยตรวจสอบได้ทันทีครับ';
+// ---------------------------------------------------------------------------
+// Crash analysis
+// ---------------------------------------------------------------------------
+function readLatestCrashReport(instanceDir, sinceMs) {
+  try {
+    const dir = path.join(instanceDir, 'crash-reports');
+    if (!fs.existsSync(dir)) return null;
+    let newest = null;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.txt')) continue;
+      const full = path.join(dir, name);
+      const st = fs.statSync(full);
+      if (st.mtimeMs >= sinceMs && (!newest || st.mtimeMs > newest.mtimeMs)) {
+        newest = { full, name, mtimeMs: st.mtimeMs, size: st.size };
+      }
+    }
+    if (!newest) return null;
+    const fd = fs.openSync(newest.full, 'r');
+    try {
+      const len = Math.min(newest.size, 64 * 1024);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, 0);
+      return { path: newest.full, name: newest.name, text: buf.toString('utf8') };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return null;
+  }
+}
 
-  if (/OutOfMemoryError|Java heap space|GC overhead limit exceeded/i.test(joined)) {
+const KEY_LINE_RE = /(Exception|Error:|FATAL|Caused by|Description:|Mixin apply|Missing or unsupported|requires|Could not reserve|EXCEPTION_ACCESS_VIOLATION|crash)/i;
+
+function extractKeyLines(lines, crashText) {
+  const pool = [];
+  if (crashText) {
+    for (const l of crashText.split(/\r?\n/).slice(0, 120)) pool.push(l.trim());
+  }
+  for (const l of lines) pool.push(String(l).trim());
+  const seen = new Set();
+  const out = [];
+  for (const l of pool) {
+    if (!l || l.length > 400 || !KEY_LINE_RE.test(l)) continue;
+    if (/^\s*at\s/.test(l) && !/Caused by/.test(l)) continue;
+    const key = l.replace(/^\[[^\]]*\]\s*/g, '').slice(0, 160);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(l);
+  }
+  return out.slice(-14);
+}
+
+function analyzeCrash(code, lines, crashReport) {
+  const crashText = crashReport ? crashReport.text : '';
+  const joined = `${(lines || []).join('\n')}\n${crashText}`;
+  let title = `ตัวเกมปิดตัวลงผิดปกติ (exit code: ${code})`;
+  let cause = 'ไม่พบสาเหตุที่ชัดเจนจาก Log';
+  let advice = 'กดปุ่ม "คัดลอกรายงาน" แล้วส่งให้แอดมินใน Discord เพื่อช่วยตรวจสอบได้ทันทีครับ';
+
+  if (/Could not reserve enough space|Invalid maximum heap size|Initial heap size set to a larger value/i.test(joined)) {
+    title = 'จอง RAM ให้เกมไม่สำเร็จ';
+    cause = 'ตั้ง RAM สูงเกินกว่าที่ระบบจองให้ได้ในตอนนี้';
+    advice = 'ลด RAM ลง 1–2 GB หรือเลือกพรีเซ็ต "Low-Spec Safe" ในแท็บตั้งค่า แล้วปิดโปรแกรมอื่นที่กินแรม';
+  } else if (/OutOfMemoryError|Java heap space|GC overhead limit exceeded/i.test(joined)) {
     title = 'หน่วยความจำ (RAM) ไม่เพียงพอ';
-    advice = 'ไปที่แท็บ ตั้งค่า & Loader แล้วเพิ่ม RAM ขึ้นอีก 1–2 GB (แนะนำ 8 GB สำหรับเครื่อง RAM 16 GB)';
-  } else if (/ModLoadingException|Missing or unsupported mandatory dependencies|DuplicateModsFoundException/i.test(joined)) {
+    cause = 'Java heap เต็ม (OutOfMemoryError)';
+    advice = 'ไปที่แท็บตั้งค่าแล้วเพิ่ม RAM ขึ้นอีก 1–2 GB (แนะนำ 8 GB สำหรับเครื่อง RAM 16 GB)';
+  } else if (/ModLoadingException|Missing or unsupported mandatory dependencies|DuplicateModsFoundException|Mod .* requires/i.test(joined)) {
     title = 'พบมอดขัดกันหรือไฟล์มอดไม่ครบ';
-    advice = 'ไปที่แท็บ มอดแพ็ก แล้วกดปุ่ม "ซิงก์จาก Manifest" เพื่ออัปเดตมอดให้ตรงกับเซิร์ฟเวอร์';
-  } else if (/EXCEPTION_ACCESS_VIOLATION|nvoglv64|atio6axx|ig75icd64|GLFW error/i.test(joined)) {
+    cause = 'Forge โหลดมอดไม่ผ่าน (dependency ขาด/ซ้ำ)';
+    advice = 'กด "ซิงก์อัปเดต" ที่การ์ด Modpack เพื่ออัปเดตมอดให้ตรงกับเซิร์ฟเวอร์ แล้วลองใหม่';
+  } else if (/Mixin apply.*failed|MixinApplyError|InvalidMixinException/i.test(joined)) {
+    title = 'มอดชน Mixin กัน';
+    cause = 'มีมอดที่แก้โค้ดเกมจุดเดียวกัน (Mixin) ขัดแย้งกัน';
+    advice = 'ถ้าเพิ่มมอดเองให้ลบออกก่อน แล้วกด "ซิงก์อัปเดต" เพื่อกลับไปใช้ชุดมอดของเซิร์ฟเวอร์';
+  } else if (/EXCEPTION_ACCESS_VIOLATION|nvoglv64|atio6axx|ig75icd64|ig9icd64|GLFW error|Failed to create window|OpenGL/i.test(joined)) {
     title = 'ไดรเวอร์การ์ดจอหรือระบบแสดงผลขัดข้อง';
-    advice = 'ลองอัปเดตไดรเวอร์การ์ดจอ (NVIDIA / AMD / Intel) หรือปิดโปรแกรม Overlay ที่ซ้อนทับเกม';
-  } else if (/InaccessibleObjectException|UnsupportedClassVersionError|NoClassDefFoundError/i.test(joined)) {
+    cause = 'ไดรเวอร์กราฟิก/OpenGL ล่ม';
+    advice = 'อัปเดตไดรเวอร์การ์ดจอ (NVIDIA / AMD / Intel) และปิดโปรแกรม Overlay ที่ซ้อนทับเกม';
+  } else if (/InaccessibleObjectException|UnsupportedClassVersionError|NoClassDefFoundError|ClassNotFoundException/i.test(joined)) {
     title = 'ไฟล์ Forge หรือ Java ไม่สมบูรณ์';
-    advice = 'ไปที่แท็บ ตั้งค่า & Loader แล้วกดปุ่ม "ซ่อมแซมไฟล์เกม" จากนั้นกดเข้าสู่เกมใหม่อีกครั้ง';
+    cause = 'ไลบรารีของ Forge/Java เสียหรือเวอร์ชันไม่ตรง';
+    advice = 'ไปที่แท็บตั้งค่าแล้วกด "ซ่อมแซมไฟล์เกม" จากนั้นกดเข้าสู่เกมใหม่อีกครั้ง';
+  } else if (code === -1073741819 || code === 3221225477) {
+    title = 'ตัวเกมล่มจากระบบ (Access Violation)';
+    cause = 'โปรแกรมภายนอกหรือไดรเวอร์ทำให้ Java ล่ม';
+    advice = 'ปิด Overlay/แอนตี้ไวรัสที่สแกนเกม แล้วอัปเดตไดรเวอร์การ์ดจอ';
   }
 
+  const keyLines = extractKeyLines(lines || [], crashText);
+  const logExcerpt = (lines || []).slice(-80).join('\n');
   return {
     code,
     title,
+    cause,
     advice,
-    logExcerpt: (lines || []).slice(-60).join('\n')
+    keyLines,
+    logExcerpt,
+    crashReportName: crashReport ? crashReport.name : '',
+    crashReportExcerpt: crashText ? crashText.split(/\r?\n/).slice(0, 60).join('\n') : ''
   };
 }
 
+function buildCrashReportText(report, settings) {
+  const lines = [
+    '=== Axeon Launcher Crash Report ===',
+    `Launcher: v${app.getVersion()} • ${os.platform()} ${os.release()} • RAM เครื่อง ${getSystemRamInfo().totalRamGb} GB`,
+    `Minecraft: ${settings.minecraftVersion} • ${settings.modLoader} ${settings.modLoaderVersion}`,
+    `RAM ที่ใช้: ${computeEffectiveRamGb(settings)} GB • Preset: ${settings.perfPreset}`,
+    `Exit code: ${report.code}`,
+    `สาเหตุที่คาดว่า: ${report.title} — ${report.cause}`,
+    `คำแนะนำ: ${report.advice}`,
+    '',
+    '--- Key lines ---',
+    ...(report.keyLines.length ? report.keyLines : ['(none)']),
+    '',
+    '--- Last game log ---',
+    report.logExcerpt || '(empty)'
+  ];
+  if (report.crashReportExcerpt) {
+    lines.push('', `--- ${report.crashReportName} ---`, report.crashReportExcerpt);
+  }
+  return lines.join('\n').replace(/(--accessToken[,\s]+)([^\s,\]]+)/g, '$1[REDACTED]');
+}
 
+// ---------------------------------------------------------------------------
+// Config & settings
+// ---------------------------------------------------------------------------
 function loadAppConfig() {
   try {
     return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -220,30 +454,6 @@ function getSettingsPath() {
 
 function getDefaultInstanceDir() {
   return path.join(app.getPath('userData'), 'instance');
-}
-
-function buildPerformanceJvmArgs(ramGb) {
-  const regionSize = ramGb >= 8 ? '16M' : '8M';
-  return [
-    '-XX:+UseG1GC',
-    '-XX:+ParallelRefProcEnabled',
-    '-XX:MaxGCPauseMillis=50',
-    '-XX:+UnlockExperimentalVMOptions',
-    '-XX:+DisableExplicitGC',
-    '-XX:+AlwaysPreTouch',
-    '-XX:G1NewSizePercent=30',
-    '-XX:G1MaxNewSizePercent=40',
-    `-XX:G1HeapRegionSize=${regionSize}`,
-    '-XX:G1ReservePercent=20',
-    '-XX:G1HeapWastePercent=5',
-    '-XX:G1MixedGCCountTarget=4',
-    '-XX:InitiatingHeapOccupancyPercent=15',
-    '-XX:G1MixedGCLiveThresholdPercent=90',
-    '-XX:G1RSetUpdatingPauseTimePercent=5',
-    '-XX:SurvivorRatio=32',
-    '-XX:+PerfDisableSharedMem',
-    '-XX:MaxTenuringThreshold=1'
-  ];
 }
 
 function hasInstalledVanillaAssets(instanceDir, mcVersion) {
@@ -279,26 +489,15 @@ function loadForgeJvmArgs(instanceDir, customVersion) {
   }
 }
 
-function resolveWindowlessJava(customJavaPath) {
-  if (customJavaPath && fs.existsSync(customJavaPath)) {
-    if (process.platform === 'win32' && /java\.exe$/i.test(customJavaPath)) {
-      const javaw = customJavaPath.replace(/java\.exe$/i, 'javaw.exe');
-      if (fs.existsSync(javaw)) return javaw;
-    }
-    return customJavaPath;
-  }
-  if (process.platform === 'win32') {
-    try {
-      const out = execFileSync('where', ['javaw'], { encoding: 'utf8', windowsHide: true });
-      const first = out
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .find((p) => p && fs.existsSync(p));
-      if (first) return first;
-    } catch (_) {}
-    return 'javaw';
-  }
-  return undefined;
+function sanitizeSettings(obj) {
+  const out = { ...obj };
+  if (!LAUNCH_MODES.includes(out.onGameLaunch)) out.onGameLaunch = 'tray';
+  if (!PERF_PRESETS.includes(out.perfPreset)) out.perfPreset = 'balanced';
+  out.boostPriority = out.boostPriority !== false;
+  out.disableHwAccel = out.disableHwAccel === true;
+  const ram = Math.round(Number(out.ramGb));
+  out.ramGb = Number.isFinite(ram) ? Math.max(2, Math.min(32, ram)) : getSystemRamInfo().recommendedRamGb;
+  return out;
 }
 
 function loadSettings() {
@@ -318,7 +517,11 @@ function loadSettings() {
     autoSyncBeforeLaunch: true,
     autoJoinServer: cfg.autoJoinServer !== false,
     discordClientId: (cfg.discordRpc && cfg.discordRpc.clientId) || '',
-    discordButtonUrl: (cfg.discordRpc && cfg.discordRpc.buttonUrl) || ''
+    discordButtonUrl: (cfg.discordRpc && cfg.discordRpc.buttonUrl) || '',
+    onGameLaunch: 'tray',
+    perfPreset: 'balanced',
+    boostPriority: true,
+    disableHwAccel: false
   };
   try {
     const saved = JSON.parse(fs.readFileSync(getSettingsPath(), 'utf8'));
@@ -340,45 +543,209 @@ function loadSettings() {
       merged.manifestUrl = defaults.manifestUrl;
       changed = true;
     }
+    const clean = sanitizeSettings(merged);
     if (changed) {
       fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
-      fs.writeFileSync(getSettingsPath(), JSON.stringify(merged, null, 2), 'utf8');
+      fs.writeFileSync(getSettingsPath(), JSON.stringify(clean, null, 2), 'utf8');
     }
-    return merged;
+    return clean;
   } catch (_) {
-    return defaults;
+    return sanitizeSettings(defaults);
   }
 }
 
 function saveSettings(next) {
-  const merged = { ...loadSettings(), ...next };
+  const merged = sanitizeSettings({ ...loadSettings(), ...(next || {}) });
   fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
   fs.writeFileSync(getSettingsPath(), JSON.stringify(merged, null, 2), 'utf8');
   return merged;
 }
 
-function sendLog(message) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('launcher:log', String(message));
+// ---------------------------------------------------------------------------
+// Renderer messaging: batched logs, throttled progress, eco mode
+// ---------------------------------------------------------------------------
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
   }
+}
+
+let ecoActive = false;
+let logQueue = [];
+let logFlushTimer = null;
+let droppedWhileEco = 0;
+const gameLogRing = []; // { seq, line } — last 200 game lines, kept for crash analysis
+let gameLogSeq = 0;
+let lastSentGameSeq = 0;
+
+function scheduleLogFlush() {
+  if (logFlushTimer) return;
+  logFlushTimer = setTimeout(flushLogs, LOG_FLUSH_MS);
+}
+
+function flushLogs() {
+  logFlushTimer = null;
+  if (!logQueue.length) return;
+  const batch = logQueue;
+  logQueue = [];
+  sendToRenderer('launcher:log-batch', batch);
+}
+
+function queueLog(line, gameSeq = 0) {
+  if (!line) return;
+  if (ecoActive) {
+    droppedWhileEco++;
+    return;
+  }
+  logQueue.push(line);
+  if (gameSeq) lastSentGameSeq = gameSeq;
+  if (logQueue.length > LOG_QUEUE_MAX) logQueue.splice(0, logQueue.length - LOG_QUEUE_MAX);
+  scheduleLogFlush();
+}
+
+function sendLog(message) {
+  queueLog(String(message));
+}
+
+function pushGameLine(line) {
+  gameLogSeq++;
+  gameLogRing.push({ seq: gameLogSeq, line });
+  if (gameLogRing.length > GAME_LOG_RING_MAX) gameLogRing.shift();
+  queueLog(line, gameLogSeq);
+}
+
+function getRecentGameLines() {
+  return gameLogRing.map((e) => e.line);
+}
+
+function computeEcoState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return true;
+  if (!mainWindow.isVisible() || mainWindow.isMinimized()) return true;
+  // While the game is running, the launcher only wakes up when the user actually looks at it
+  if (gameRunning && !mainWindow.isFocused()) return true;
+  return false;
+}
+
+function updateEcoMode() {
+  const next = computeEcoState();
+  if (next === ecoActive) return;
+  ecoActive = next;
+  if (ecoActive) {
+    // Drop anything still pending — it stays available in the ring buffer
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = null;
+    }
+    droppedWhileEco += logQueue.length;
+    logQueue = [];
+  } else if (droppedWhileEco > 0) {
+    const missed = gameLogRing.filter((e) => e.seq > lastSentGameSeq).map((e) => e.line);
+    logQueue.push(`[Eco] ข้ามการแสดงผล ${droppedWhileEco} บรรทัดระหว่างโหมดประหยัด — แสดงบรรทัดล่าสุดของเกม ${missed.length} บรรทัด`);
+    logQueue.push(...missed);
+    lastSentGameSeq = gameLogSeq;
+    droppedWhileEco = 0;
+    scheduleLogFlush();
+  }
+  sendToRenderer('game:eco-mode', ecoActive);
+}
+
+let progressPending = null;
+let progressTimer = null;
+let lastProgressAt = 0;
+let lastProgressStage = '';
+let speedMBps = 0;
+
+function stepForStage(stage) {
+  switch (stage) {
+    case 'sync': return 1;
+    case 'java': return 2;
+    case 'loader': return 3;
+    case 'download':
+    case 'launch': return 4;
+    default: return 0;
+  }
+}
+
+function flushProgressNow(p) {
+  lastProgressAt = Date.now();
+  lastProgressStage = p.stage;
+  sendToRenderer('launcher:progress', p);
 }
 
 function sendProgress(payload) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('launcher:progress', payload);
+  const percent = Math.max(0, Math.min(100, Math.round(Number(payload.percent) || 0)));
+  const step = payload.step || stepForStage(payload.stage);
+  const inLaunch = Boolean(launchCtx) && payload.stage !== 'idle';
+  const overall = inLaunch && step ? Math.round(((step - 1) * 100 + percent) / 4) : percent;
+  const p = { ...payload, percent, step, overall, inLaunch, speedMBps };
+
+  const now = Date.now();
+  const urgent = p.stage === 'idle' || percent >= 100 || p.stage !== lastProgressStage;
+  if (urgent || now - lastProgressAt >= PROGRESS_THROTTLE_MS) {
+    progressPending = null;
+    if (progressTimer) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
+    flushProgressNow(p);
+    return;
   }
+  progressPending = p;
+  if (!progressTimer) {
+    progressTimer = setTimeout(() => {
+      progressTimer = null;
+      if (progressPending) {
+        const next = progressPending;
+        progressPending = null;
+        flushProgressNow(next);
+      }
+    }, Math.max(10, PROGRESS_THROTTLE_MS - (now - lastProgressAt)));
+  }
+}
+
+// Network speed sampler (MB/s) — runs only while something is downloading
+let speedTimer = null;
+let speedLastBytes = 0;
+let speedLastAt = 0;
+
+function startSpeedSampler() {
+  if (speedTimer) return;
+  speedLastBytes = getTotalBytesReceived();
+  speedLastAt = Date.now();
+  speedMBps = 0;
+  speedTimer = setInterval(() => {
+    const now = Date.now();
+    const bytes = getTotalBytesReceived();
+    const secs = Math.max(0.05, (now - speedLastAt) / 1000);
+    const inst = (bytes - speedLastBytes) / secs / (1024 * 1024);
+    speedLastBytes = bytes;
+    speedLastAt = now;
+    speedMBps = speedMBps ? speedMBps * 0.55 + inst * 0.45 : inst;
+    if (speedMBps < 0.01) speedMBps = 0;
+    if (!ecoActive) sendToRenderer('launcher:net-speed', { mbps: Math.round(speedMBps * 100) / 100 });
+  }, SPEED_SAMPLE_MS);
+}
+
+function stopSpeedSampler() {
+  if (speedTimer) {
+    clearInterval(speedTimer);
+    speedTimer = null;
+  }
+  speedMBps = 0;
+  sendToRenderer('launcher:net-speed', { mbps: 0 });
 }
 
 function sendGameState(state) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('launcher:game-state', state);
-  }
+  sendToRenderer('launcher:game-state', state);
+  rebuildTrayMenu();
 }
 
 function sendDiscordStatus(status) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('discord:status', status);
-  }
+  sendToRenderer('discord:status', status);
+}
+
+function sendUpdateStatus(payload) {
+  sendToRenderer('updater:status', payload);
 }
 
 function getEffectiveDiscordConfig(remoteOverride = null) {
@@ -400,12 +767,9 @@ function getEffectiveDiscordConfig(remoteOverride = null) {
   return base;
 }
 
-function sendUpdateStatus(payload) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('updater:status', payload);
-  }
-}
-
+// ---------------------------------------------------------------------------
+// Auto updater
+// ---------------------------------------------------------------------------
 function setupAutoUpdater() {
   const cfg = loadAppConfig();
   autoUpdater.autoDownload = true;
@@ -456,7 +820,7 @@ function setupAutoUpdater() {
     sendUpdateStatus({ state: 'latest', message: 'ตัวรันเชอร์เป็นเวอร์ชันล่าสุดแล้ว' });
   });
 
-  autoUpdater.on('error', (err) => {
+  autoUpdater.on('error', () => {
     sendLog('[Updater] ข้ามการเช็คอัปเดตอัตโนมัติ (ยังไม่มีไฟล์อัปเดตใน Latest Release)');
     sendUpdateStatus({ state: 'idle' });
   });
@@ -468,6 +832,20 @@ function setupAutoUpdater() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Window & tray
+// ---------------------------------------------------------------------------
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+  updateEcoMode();
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1120,
@@ -475,20 +853,98 @@ function createWindow() {
     minWidth: 980,
     minHeight: 620,
     frame: false,
-    icon: path.join(__dirname, 'renderer', 'assets', 'logo.png'),
-    backgroundColor: '#131624',
+    show: false,
+    icon: LOGO_PATH,
+    backgroundColor: '#0B1116',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: true,
+      spellcheck: false,
+      v8CacheOptions: 'bypassHeatCheck'
     }
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
+
+  for (const evt of ['show', 'hide', 'minimize', 'restore', 'focus', 'blur']) {
+    mainWindow.on(evt, updateEcoMode);
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
+function createTray() {
+  if (tray) return;
+  try {
+    let icon = nativeImage.createFromPath(LOGO_PATH);
+    if (!icon.isEmpty()) icon = icon.resize({ width: 16, height: 16, quality: 'best' });
+    tray = new Tray(icon);
+    tray.setToolTip(loadAppConfig().gameWindowTitle || 'Axeon Launcher');
+    tray.on('click', showMainWindow);
+    tray.on('double-click', showMainWindow);
+    rebuildTrayMenu();
+  } catch (err) {
+    tray = null;
+    sendLog(`[Tray] สร้างไอคอนถาดระบบไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+function rebuildTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const busy = isLaunching || gameRunning;
+  const menu = Menu.buildFromTemplate([
+    { label: 'เปิดหน้าต่าง Launcher', click: showMainWindow },
+    {
+      label: gameRunning ? 'กำลังเล่นอยู่...' : isLaunching ? 'กำลังเปิดเกม...' : 'เข้าสู่เกม',
+      enabled: !busy,
+      click: () => {
+        showMainWindow();
+        sendToRenderer('tray:launch', true);
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'ออกจาก Launcher',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function notifyTrayOnce() {
+  if (trayBalloonShown || !tray || tray.isDestroyed() || process.platform !== 'win32') return;
+  trayBalloonShown = true;
+  try {
+    tray.displayBalloon({
+      iconType: 'info',
+      title: 'Axeon Launcher ทำงานอยู่เบื้องหลัง',
+      content: 'Launcher ถูกพับไว้ที่ถาดระบบเพื่อไม่ให้แย่งทรัพยากรเกม คลิกไอคอนเพื่อเปิดกลับมา'
+    });
+  } catch (_) {}
+}
+
+// ---------------------------------------------------------------------------
+// App lifecycle
+// ---------------------------------------------------------------------------
+app.on('second-instance', () => {
+  showMainWindow();
+});
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   createWindow();
+  createTray();
   setupAutoUpdater();
   const cfg = loadAppConfig();
   if (cfg.gameWindowTitle && mainWindow) {
@@ -498,6 +954,7 @@ app.whenReady().then(() => {
   if (mainWindow && mainWindow.webContents) {
     mainWindow.webContents.once('did-finish-load', () => {
       discordRpc?.start();
+      sendToRenderer('game:eco-mode', ecoActive);
     });
   } else {
     discordRpc.start();
@@ -507,18 +964,66 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (logFlushTimer) clearTimeout(logFlushTimer);
+  if (progressTimer) clearTimeout(progressTimer);
+  if (speedTimer) clearInterval(speedTimer);
+  logFlushTimer = null;
+  progressTimer = null;
+  speedTimer = null;
+  if (titleWatcher) {
+    titleWatcher.stop();
+    titleWatcher = null;
+  }
+  if (launchCtx && launchCtx.controller) {
+    try { launchCtx.controller.abort(); } catch (_) {}
+  }
+  if (launchCtx && launchCtx.child) {
+    // Never kill a running game on launcher exit — just detach from it
+    try { launchCtx.child.unref(); } catch (_) {}
+  }
+  if (discordRpc) {
+    try { discordRpc.destroy(); } catch (_) {}
+    discordRpc = null;
+  }
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy();
+  }
+  tray = null;
+});
+
 app.on('window-all-closed', () => {
-  if (titleWatcher) titleWatcher.stop();
-  if (discordRpc) discordRpc.destroy();
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' || isQuitting) app.quit();
 });
 
 ipcMain.on('window:minimize', () => mainWindow?.minimize());
-ipcMain.on('window:close', () => mainWindow?.close());
+ipcMain.on('window:close', () => {
+  if (gameRunning && tray && !tray.isDestroyed()) {
+    // Keep crash detection + keybind backup alive while the game runs
+    mainWindow?.hide();
+    notifyTrayOnce();
+    return;
+  }
+  isQuitting = true;
+  mainWindow?.close();
+});
 
+// ---------------------------------------------------------------------------
+// Basic IPC
+// ---------------------------------------------------------------------------
 ipcMain.handle('app:get-config', () => loadAppConfig());
 ipcMain.handle('app:get-version', () => app.getVersion());
+ipcMain.handle('app:relaunch', () => {
+  if (isLaunching) return { ok: false, error: 'กำลังเปิดเกมอยู่ รอให้เสร็จก่อนรีสตาร์ต' };
+  app.relaunch();
+  isQuitting = true;
+  app.exit(0);
+  return { ok: true };
+});
 ipcMain.handle('system:get-ram-info', () => getSystemRamInfo());
+ipcMain.handle('game:get-eco-mode', () => ecoActive);
+ipcMain.handle('logs:get-recent', () => getRecentGameLines());
 ipcMain.handle('instance:backup-options', () => {
   const s = loadSettings();
   const count = backupPlayerOptions(s.instanceDir);
@@ -553,6 +1058,7 @@ ipcMain.handle('updater:check', async () => {
 });
 
 ipcMain.handle('updater:install', () => {
+  isQuitting = true;
   autoUpdater.quitAndInstall(false, true);
 });
 
@@ -578,7 +1084,16 @@ ipcMain.handle('folder:open-instance', async () => {
   return true;
 });
 
+ipcMain.handle('folder:open-logs', async () => {
+  const settings = loadSettings();
+  const logsDir = path.join(settings.instanceDir, 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  const err = await shell.openPath(logsDir);
+  return { ok: !err, error: err || '' };
+});
+
 ipcMain.handle('instance:repair', async () => {
+  if (isLaunching) return { ok: false, error: 'ปิดเกมก่อนซ่อมแซมไฟล์' };
   const settings = loadSettings();
   backupPlayerOptions(settings.instanceDir);
   for (const sub of ['libraries', 'versions', 'loaders']) {
@@ -604,6 +1119,9 @@ ipcMain.handle('server:ping', async (_e, { host, port }) => {
   return pingMinecraftServer(host, port);
 });
 
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
 ipcMain.handle('auth:get-state', () => {
   if (!currentAuth) return null;
   return { name: currentAuth.name, uuid: currentAuth.uuid, type: currentAuth.type };
@@ -683,6 +1201,9 @@ ipcMain.handle('auth:logout', () => {
   return true;
 });
 
+// ---------------------------------------------------------------------------
+// Mods
+// ---------------------------------------------------------------------------
 function copyModFiles(filePaths) {
   const settings = loadSettings();
   const modsDir = path.join(settings.instanceDir, 'mods');
@@ -752,33 +1273,172 @@ ipcMain.handle('mods:list-local', () => {
     });
 });
 
-ipcMain.handle('mods:sync', async () => {
-  const settings = loadSettings();
-  fs.mkdirSync(settings.instanceDir, { recursive: true });
-  try {
-    const res = await syncFromManifest({
-      manifestUrl: settings.manifestUrl,
-      instanceDir: settings.instanceDir,
-      onProgress: sendProgress,
-      onLog: sendLog
+function applyRemoteMeta(res) {
+  if (!res) return;
+  if (res.remoteDiscordRpc && discordRpc) {
+    saveSettings({ remoteDiscordRpc: res.remoteDiscordRpc });
+    discordRpc.updateConfig(getEffectiveDiscordConfig(res.remoteDiscordRpc));
+  }
+  if (res.remoteNews || res.maintenance) {
+    sendToRenderer('launcher:remote-meta', {
+      news: res.remoteNews,
+      maintenance: res.maintenance
     });
-    if (!res.skipped) lastModSyncAt = Date.now();
-    if (res.remoteDiscordRpc && discordRpc) {
-      saveSettings({ remoteDiscordRpc: res.remoteDiscordRpc });
-      const nextCfg = getEffectiveDiscordConfig(res.remoteDiscordRpc);
-      discordRpc.updateConfig(nextCfg);
-    }
-    if (mainWindow && !mainWindow.isDestroyed() && (res.remoteNews || res.maintenance)) {
-      mainWindow.webContents.send('launcher:remote-meta', {
-        news: res.remoteNews,
-        maintenance: res.maintenance
-      });
-    }
+  }
+}
+
+/** De-duplicated mod sync: a manual sync and a launch never write the same files concurrently. */
+function runModSync(settings, signal = null) {
+  if (activeSync) return activeSync;
+  fs.mkdirSync(settings.instanceDir, { recursive: true });
+  startSpeedSampler();
+  activeSync = syncFromManifest({
+    manifestUrl: settings.manifestUrl,
+    instanceDir: settings.instanceDir,
+    onProgress: sendProgress,
+    onLog: sendLog,
+    signal
+  })
+    .then((res) => {
+      if (!res.skipped) lastModSyncAt = Date.now();
+      applyRemoteMeta(res);
+      return res;
+    })
+    .finally(() => {
+      activeSync = null;
+      if (!launchCtx) stopSpeedSampler();
+    });
+  return activeSync;
+}
+
+ipcMain.handle('mods:sync', async () => {
+  if (isLaunching) return { ok: false, error: 'กำลังเปิดเกมอยู่ ซิงก์ให้แล้วระหว่างเปิดเกม' };
+  const settings = loadSettings();
+  try {
+    const res = await runModSync(settings);
     return { ok: true, ...res };
   } catch (err) {
     sendLog(`[ModSync Error] ${err.message}`);
     return { ok: false, error: err.message };
   }
+});
+
+// ---------------------------------------------------------------------------
+// Game launch
+// ---------------------------------------------------------------------------
+function killProcessTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } else {
+      process.kill(pid, 'SIGKILL');
+    }
+  } catch (_) {}
+}
+
+function boostGamePriority(pid) {
+  if (!pid) return;
+  try {
+    os.setPriority(pid, os.constants.priority.PRIORITY_ABOVE_NORMAL);
+    sendLog(`[Perf] ตั้งค่าความสำคัญของ Minecraft (PID ${pid}) เป็น AboveNormal แล้ว`);
+  } catch (err) {
+    sendLog(`[Perf] ปรับ Priority ไม่สำเร็จ (${err.code || err.message}) — ข้ามไป`);
+  }
+}
+
+function checkCancelled(ctx) {
+  if (ctx.cancelled) throw makeAbortError();
+}
+
+function quitLauncherForGame(ctx) {
+  if (ctx.closed || !gameRunning || isQuitting) return;
+  sendLog('[Eco] ปิด Launcher อัตโนมัติเพื่อคืนทรัพยากรทั้งหมดให้เกม');
+  backupPlayerOptions(ctx.settings.instanceDir);
+  if (ctx.child) {
+    try { ctx.child.unref(); } catch (_) {}
+  }
+  isQuitting = true;
+  setTimeout(() => app.quit(), 50);
+}
+
+function applyGameLaunchBehaviour(ctx) {
+  const mode = ctx.settings.onGameLaunch;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mode === 'minimize') {
+    if (!mainWindow.isMinimized()) mainWindow.minimize();
+  } else if (mode === 'close') {
+    mainWindow.hide();
+    ctx.closeWhenReady = true;
+    // Fallback in case the window title watcher never reports back
+    ctx.closeFallbackTimer = setTimeout(() => quitLauncherForGame(ctx), 100000);
+  } else {
+    if (tray && !tray.isDestroyed()) {
+      mainWindow.hide();
+      notifyTrayOnce();
+    } else {
+      mainWindow.minimize();
+    }
+  }
+  updateEcoMode();
+}
+
+function finishLaunch(ctx, { code, error, cancelled } = {}) {
+  if (ctx.closed) return;
+  ctx.closed = true;
+  if (ctx.closeFallbackTimer) {
+    clearTimeout(ctx.closeFallbackTimer);
+    ctx.closeFallbackTimer = null;
+  }
+  if (launchCtx === ctx) launchCtx = null;
+  const wasRunning = ctx.gameStarted;
+  isLaunching = false;
+  gameRunning = false;
+  stopSpeedSampler();
+  ctx.mclcBytes.clear();
+
+  if (titleWatcher) {
+    titleWatcher.stop();
+    titleWatcher = null;
+  }
+  discordRpc?.setMode('launcher');
+
+  if (code !== undefined) {
+    const savedOptCount = backupPlayerOptions(ctx.settings.instanceDir);
+    if (savedOptCount > 0) {
+      sendLog(`[Settings] บันทึกสำรองปุ่มกดและการตั้งค่าเกมอัตโนมัติแล้ว (${savedOptCount} ไฟล์)`);
+    }
+  }
+
+  if (wasRunning && !isQuitting) showMainWindow();
+  updateEcoMode();
+  sendGameState('idle');
+
+  const isCancel = cancelled || ctx.cancelled;
+  let text = 'พร้อมเข้าเล่น';
+  if (isCancel) text = 'ยกเลิกการเปิดเกมแล้ว';
+  else if (error) text = 'เกิดข้อผิดพลาด (ดูในแท็บคอนโซล)';
+  sendProgress({ stage: 'idle', percent: isCancel || error ? 0 : 100, text });
+
+  if (code !== undefined) sendLog(`[Launch] ปิดตัวเกมแล้ว (exit code: ${code})`);
+
+  if (!isCancel && code !== undefined && code !== null && code !== 0) {
+    const crashFile = readLatestCrashReport(ctx.settings.instanceDir, ctx.startedAt);
+    const report = analyzeCrash(code, getRecentGameLines(), crashFile);
+    report.fullReport = buildCrashReportText(report, ctx.settings);
+    sendToRenderer('launcher:crash', report);
+  }
+}
+
+ipcMain.handle('game:cancel', () => {
+  const ctx = launchCtx;
+  if (!ctx || ctx.gameStarted || ctx.closed) return { ok: false };
+  ctx.cancelled = true;
+  try { ctx.controller.abort(); } catch (_) {}
+  if (ctx.child && ctx.child.pid) killProcessTree(ctx.child.pid);
+  sendLog('[Launch] ยกเลิกการเปิดเกมตามคำขอของผู้เล่น');
+  sendProgress({ stage: 'idle', percent: 0, text: 'กำลังยกเลิก...' });
+  return { ok: true };
 });
 
 ipcMain.handle('game:launch', async () => {
@@ -796,29 +1456,54 @@ ipcMain.handle('game:launch', async () => {
     backupPlayerOptions(settings.instanceDir);
   }
 
+  const ctx = {
+    controller: new AbortController(),
+    cancelled: false,
+    closed: false,
+    gameStarted: false,
+    child: null,
+    settings,
+    startedAt: Date.now(),
+    mclcBytes: new Map(),
+    closeWhenReady: false,
+    closeFallbackTimer: null
+  };
+  launchCtx = ctx;
   isLaunching = true;
+  gameLogRing.length = 0;
   sendGameState('preparing');
+  startSpeedSampler();
 
   try {
+    // Step 1: Sync
+    sendProgress({ stage: 'sync', percent: 0, text: 'กำลังตรวจสอบมอด...' });
+    if (activeSync) {
+      sendLog('[ModSync] รอการซิงก์ที่กำลังทำงานอยู่ให้เสร็จก่อน...');
+      await activeSync.catch(() => {});
+    }
+    checkCancelled(ctx);
     const recentlySynced = Date.now() - lastModSyncAt < 120000;
     if (settings.autoSyncBeforeLaunch && settings.manifestUrl && !recentlySynced) {
-      await syncFromManifest({
-        manifestUrl: settings.manifestUrl,
-        instanceDir: settings.instanceDir,
-        onProgress: sendProgress,
-        onLog: sendLog
-      });
-      lastModSyncAt = Date.now();
+      await runModSync(settings, ctx.controller.signal);
     } else if (recentlySynced) {
       sendLog('[ModSync] เพิ่งซิงก์มอดไปแล้ว ข้ามการเช็กซ้ำเพื่อเข้าเกมเร็วขึ้น');
     }
+    sendProgress({ stage: 'sync', percent: 100, text: 'มอดพร้อมแล้ว' });
+    checkCancelled(ctx);
 
+    // Step 2: Java
+    sendProgress({ stage: 'java', percent: 0, text: 'กำลังตรวจสอบ Java 17...' });
     const resolvedJava = await ensureJava17({
       customJavaPath: settings.javaPath,
       instanceDir: settings.instanceDir,
       onLog: sendLog,
       onProgress: sendProgress
     });
+    sendProgress({ stage: 'java', percent: 100, text: 'Java 17 พร้อมแล้ว' });
+    checkCancelled(ctx);
+
+    // Step 3: Forge
+    sendProgress({ stage: 'loader', percent: 0, text: 'กำลังตรวจสอบ Forge...' });
     const loaderInfo = await prepareModLoader({
       modLoader: settings.modLoader,
       mcVersion: settings.minecraftVersion,
@@ -828,9 +1513,16 @@ ipcMain.handle('game:launch', async () => {
       onLog: sendLog,
       onProgress: sendProgress
     });
+    sendProgress({ stage: 'loader', percent: 100, text: 'Forge พร้อมแล้ว' });
+    checkCancelled(ctx);
 
-    sendProgress({ stage: 'launch', percent: 15, text: 'กำลังเตรียมไฟล์เกม Minecraft...' });
-    sendLog(`[Launch] เริ่มเปิด Minecraft ${settings.minecraftVersion} (${settings.modLoader}) RAM: ${settings.ramGb} GB`);
+    // Step 4: Launch
+    const ramGb = computeEffectiveRamGb(settings);
+    sendProgress({ stage: 'launch', percent: 5, text: 'กำลังเตรียมไฟล์เกม Minecraft...' });
+    sendLog(`[Launch] เริ่มเปิด Minecraft ${settings.minecraftVersion} (${settings.modLoader}) RAM: ${ramGb} GB (Xms=Xmx) • Preset: ${settings.perfPreset}`);
+    if (ramGb !== settings.ramGb) {
+      sendLog(`[Perf] ปรับ RAM จาก ${settings.ramGb} GB เป็น ${ramGb} GB เพื่อเหลือหน่วยความจำให้ Windows`);
+    }
 
     const launcher = new Client();
     const versionObj = {
@@ -842,7 +1534,6 @@ ipcMain.handle('game:launch', async () => {
     }
 
     const cfg = loadAppConfig();
-    const minRamGb = Math.min(settings.ramGb, Math.max(4, Math.floor(settings.ramGb / 2)));
     const fastSkipCheck = hasInstalledVanillaAssets(settings.instanceDir, settings.minecraftVersion);
 
     const launchOpts = {
@@ -850,12 +1541,14 @@ ipcMain.handle('game:launch', async () => {
       root: settings.instanceDir,
       version: versionObj,
       memory: {
-        max: `${settings.ramGb}G`,
-        min: `${minRamGb}G`
+        // Equal min/max heap: no heap grow/shrink pauses mid-game
+        max: `${ramGb}G`,
+        min: `${ramGb}G`
       },
       overrides: {
         maxSockets: 16,
-        checkFiles: !fastSkipCheck
+        checkFiles: !fastSkipCheck,
+        detached: true
       }
     };
 
@@ -877,79 +1570,96 @@ ipcMain.handle('game:launch', async () => {
       };
     }
 
-    const perfArgs = buildPerformanceJvmArgs(settings.ramGb);
+    const perfArgs = buildPerformanceJvmArgs(ramGb, settings.perfPreset);
     const forgeJvmArgs = loadForgeJvmArgs(settings.instanceDir, loaderInfo.customVersion);
     const macArgs = process.platform === 'darwin' && !forgeJvmArgs.includes('-XstartOnFirstThread')
       ? ['-XstartOnFirstThread']
       : [];
     launchOpts.customArgs = [...macArgs, ...perfArgs, ...forgeJvmArgs];
-    sendLog(`[Launch] เปิดใช้งาน G1GC Performance Flags + Forge JVM (${launchOpts.customArgs.length} รายการ)`);
+    sendLog(`[Launch] เปิดใช้งาน JVM Flags (${settings.perfPreset}) + Forge JVM (${launchOpts.customArgs.length} รายการ)`);
 
-    recentGameLogs = [];
-    let gameStarted = false;
     launcher.on('debug', (e) => {
       const safe = String(e).replace(/(--accessToken[,\s]+)([^\s,\]]+)/g, '$1[REDACTED]');
       sendLog(`[Debug] ${safe}`);
     });
+
     launcher.on('data', (e) => {
-      const line = e.toString().trim();
-      if (line) {
-        recentGameLogs.push(line);
-        if (recentGameLogs.length > 120) recentGameLogs.shift();
+      if (ctx.closed) return;
+      const text = e.toString();
+      for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line) pushGameLine(line);
       }
-      sendLog(line);
-      if (!gameStarted) {
-        gameStarted = true;
+      if (!ctx.gameStarted && !ctx.cancelled) {
+        ctx.gameStarted = true;
+        gameRunning = true;
+        stopSpeedSampler();
+        sendProgress({ stage: 'launch', percent: 100, text: 'Minecraft กำลังเปิด...' });
         sendGameState('running');
         discordRpc?.setMode('game');
         if (titleWatcher) titleWatcher.stop();
-        titleWatcher = startGameTitleWatcher(cfg.gameWindowTitle || 'Avasan Project');
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
-          mainWindow.minimize();
-        }
+        titleWatcher = startGameTitleWatcher(cfg.gameWindowTitle || 'Avasan Project', {
+          pid: ctx.child ? ctx.child.pid : 0,
+          onDone: (result) => {
+            titleWatcher = null;
+            if (result.renamed) sendLog('[Window] ตั้งชื่อหน้าต่างเกมแล้ว ปิดตัวตรวจจับเพื่อคืน CPU');
+            if (ctx.closeWhenReady) quitLauncherForGame(ctx);
+          }
+        });
+        applyGameLaunchBehaviour(ctx);
       }
     });
+
     launcher.on('progress', (e) => {
       const pct = e.total > 0 ? Math.round((e.task / e.total) * 100) : 0;
       sendProgress({
         stage: 'download',
-        percent: pct,
+        percent: Math.max(5, pct),
         text: `กำลังดาวน์โหลด ${e.type}: ${e.task}/${e.total}`
       });
     });
-    launcher.on('close', (code) => {
-      isLaunching = false;
-      const savedOptCount = backupPlayerOptions(settings.instanceDir);
-      if (savedOptCount > 0) {
-        sendLog(`[Settings] บันทึกสำรองปุ่มกดและการตั้งค่าเกมอัตโนมัติแล้ว (${savedOptCount} ไฟล์)`);
-      }
-      if (titleWatcher) {
-        titleWatcher.stop();
-        titleWatcher = null;
-      }
-      discordRpc?.setMode('launcher');
-      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
-      sendGameState('idle');
-      sendProgress({ stage: 'idle', percent: 0, text: 'พร้อมเข้าเล่น' });
-      sendLog(`[Launch] ปิดตัวเกมแล้ว (exit code: ${code})`);
-      if (code && code !== 0 && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('launcher:crash', analyzeCrash(code, recentGameLogs));
-      }
+
+    launcher.on('download-status', (e) => {
+      if (!e || !e.name) return;
+      const prev = ctx.mclcBytes.get(e.name) || 0;
+      const cur = Number(e.current) || 0;
+      if (cur > prev) addReceivedBytes(cur - prev);
+      if (e.total && cur >= e.total) ctx.mclcBytes.delete(e.name);
+      else ctx.mclcBytes.set(e.name, cur);
     });
 
-    await launcher.launch(launchOpts);
+    launcher.on('close', (code) => {
+      finishLaunch(ctx, { code });
+    });
+
+    checkCancelled(ctx);
+    const child = await launcher.launch(launchOpts);
+    if (!child) {
+      throw new Error('ไม่สามารถเริ่ม Java ได้ (ดูรายละเอียดในแท็บคอนโซล)');
+    }
+    ctx.child = child;
+    if (ctx.cancelled) {
+      killProcessTree(child.pid);
+      throw makeAbortError();
+    }
+    if (settings.boostPriority) boostGamePriority(child.pid);
     return { ok: true };
   } catch (err) {
-    isLaunching = false;
-    sendGameState('idle');
-    sendProgress({ stage: 'idle', percent: 0, text: 'เกิดข้อผิดพลาด (ดูในแท็บคอนโซล)' });
+    const cancelled = ctx.cancelled || (err && err.name === 'AbortError');
+    if (cancelled) {
+      sendLog('[Launch] ยกเลิกการเปิดเกมแล้ว');
+      finishLaunch(ctx, { cancelled: true });
+      return { ok: false, cancelled: true, error: 'ยกเลิกการเปิดเกมแล้ว' };
+    }
     sendLog(`[Launch Error] ${err.message || err}`);
+    finishLaunch(ctx, { error: err });
     return { ok: false, error: String(err.message || err) };
   }
 });
 
+// ---------------------------------------------------------------------------
+// Screenshots
+// ---------------------------------------------------------------------------
 ipcMain.handle('screenshots:list', () => {
   const settings = loadSettings();
   const ssDir = path.join(settings.instanceDir, 'screenshots');
@@ -989,6 +1699,9 @@ ipcMain.handle('screenshots:delete', (_e, fileName) => {
   return { ok: true };
 });
 
+// ---------------------------------------------------------------------------
+// HD skin
+// ---------------------------------------------------------------------------
 ipcMain.handle('skin:pick-hd', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: 'เลือกไฟล์สกิน Minecraft (รองรับ HD 64x64 ถึง 1024x1024 PNG)',
@@ -1021,11 +1734,24 @@ ipcMain.handle('shell:open-external', async (_e, url) => {
   return false;
 });
 
+// ---------------------------------------------------------------------------
+// Discord RPC
+// ---------------------------------------------------------------------------
 ipcMain.handle('discord:get-status', () => {
   return discordRpc ? discordRpc.getStatus() : { state: 'idle', label: 'ยังไม่พร้อม', detail: '', clientId: '', connectedUser: '' };
 });
 
-
+ipcMain.handle('discord:update-config', (_e, payload) => {
+  const clientId = String(payload?.clientId || '').trim();
+  const buttonUrl = String(payload?.buttonUrl || '').trim();
+  saveSettings({ discordClientId: clientId, discordButtonUrl: buttonUrl });
+  if (!discordRpc) return { state: 'idle', label: 'ยังไม่พร้อม', detail: '' };
+  const next = getEffectiveDiscordConfig();
+  if (clientId) next.clientId = clientId;
+  if (buttonUrl) next.buttonUrl = buttonUrl;
+  discordRpc.updateConfig(next);
+  return discordRpc.getStatus();
+});
 
 ipcMain.handle('discord:reconnect', () => {
   if (discordRpc) {
@@ -1034,3 +1760,4 @@ ipcMain.handle('discord:reconnect', () => {
   }
   return { state: 'idle', label: 'ยังไม่พร้อม', detail: '' };
 });
+
