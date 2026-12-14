@@ -59,11 +59,11 @@ function findJavawRecursive(rootDir, maxDepth = 4) {
   return null;
 }
 
-function findExistingJava17(instanceDir) {
+function findExistingJava(instanceDir, minMajor = 17) {
   const candidates = [];
 
-  // 1. Previously auto-downloaded runtime inside instanceDir/runtime/java17
-  const bundledDir = path.join(instanceDir, 'runtime', 'java17');
+  // 1. Previously auto-downloaded runtime inside instanceDir/runtime/java<N>
+  const bundledDir = path.join(instanceDir, 'runtime', `java${minMajor}`);
   const bundledBin = findJavawRecursive(bundledDir, 4);
   if (bundledBin) return bundledBin;
 
@@ -82,7 +82,9 @@ function findExistingJava17(instanceDir) {
 
     const directPaths = [
       path.join(programFilesX86, 'Minecraft Launcher', 'runtime', 'java-runtime-gamma', 'windows-x64', 'java-runtime-gamma', 'bin', 'javaw.exe'),
-      path.join(localAppData, 'Packages', 'Microsoft.4297127D64EC6_8wekyb3d8bbwe', 'LocalCache', 'Local', 'runtime', 'java-runtime-gamma', 'windows-x64', 'java-runtime-gamma', 'bin', 'javaw.exe')
+      path.join(localAppData, 'Packages', 'Microsoft.4297127D64EC6_8wekyb3d8bbwe', 'LocalCache', 'Local', 'runtime', 'java-runtime-gamma', 'windows-x64', 'java-runtime-gamma', 'bin', 'javaw.exe'),
+      path.join(programFilesX86, 'Minecraft Launcher', 'runtime', 'java-runtime-delta', 'windows-x64', 'java-runtime-delta', 'bin', 'javaw.exe'),
+      path.join(localAppData, 'Packages', 'Microsoft.4297127D64EC6_8wekyb3d8bbwe', 'LocalCache', 'Local', 'runtime', 'java-runtime-delta', 'windows-x64', 'java-runtime-delta', 'bin', 'javaw.exe')
     ];
     for (const p of directPaths) {
       if (p && fs.existsSync(p)) candidates.push(p);
@@ -108,7 +110,7 @@ function findExistingJava17(instanceDir) {
   } else if (process.platform === 'darwin') {
     // Check macOS java_home helper
     try {
-      const home = execFileSync('/usr/libexec/java_home', ['-v', '17'], { encoding: 'utf8', timeout: 4000 }).trim();
+      const home = execFileSync('/usr/libexec/java_home', ['-v', String(minMajor)], { encoding: 'utf8', timeout: 4000 }).trim();
       const bin = path.join(home, 'bin', 'java');
       if (fs.existsSync(bin)) candidates.push(bin);
     } catch (_) {}
@@ -138,11 +140,18 @@ function findExistingJava17(instanceDir) {
     }
   }
 
+  // Prefer the exact major version (what the modloader is tested on), else any newer one
+  let fallback = null;
+  const seen = new Set();
   for (const cand of candidates) {
+    const key = cand.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     const major = getJavaMajorVersion(cand);
-    if (major >= 17) return toWindowlessJava(cand);
+    if (major === minMajor) return toWindowlessJava(cand);
+    if (major > minMajor && !fallback) fallback = toWindowlessJava(cand);
   }
-  return null;
+  return fallback;
 }
 
 function extractZipWindows(zipPath, destDir) {
@@ -188,12 +197,14 @@ function extractTarGzUnix(tarPath, destDir) {
   });
 }
 
-async function ensureJava17({ customJavaPath, instanceDir, onLog, onProgress }) {
+async function ensureJava({ customJavaPath, instanceDir, minMajor = 17, onLog, onProgress }) {
   if (customJavaPath && fs.existsSync(customJavaPath)) {
-    return toWindowlessJava(customJavaPath);
+    const major = getJavaMajorVersion(customJavaPath);
+    if (!major || major >= minMajor) return toWindowlessJava(customJavaPath);
+    onLog?.(`[Java] Java ที่ตั้งไว้เป็นเวอร์ชัน ${major} แต่เกมนี้ต้องการ Java ${minMajor} — จะใช้ Java ${minMajor} อัตโนมัติแทน`);
   }
 
-  const found = findExistingJava17(instanceDir);
+  const found = findExistingJava(instanceDir, minMajor);
   if (found) {
     return found;
   }
@@ -201,18 +212,18 @@ async function ensureJava17({ customJavaPath, instanceDir, onLog, onProgress }) 
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
   if (!isWin && !isMac) {
-    throw new Error('ไม่พบ Java 17 ในเครื่อง กรุณาติดตั้ง Java 17 แล้วลองใหม่อีกครั้ง');
+    throw new Error(`ไม่พบ Java ${minMajor} ในเครื่อง กรุณาติดตั้ง Java ${minMajor} แล้วลองใหม่อีกครั้ง`);
   }
 
-  const runtimeDir = path.join(instanceDir, 'runtime', 'java17');
+  const runtimeDir = path.join(instanceDir, 'runtime', `java${minMajor}`);
   const macArch = process.arch === 'arm64' ? 'aarch64' : 'x64';
-  const archivePath = path.join(instanceDir, 'runtime', isWin ? 'temurin-17-jre.zip' : 'temurin-17-jre.tar.gz');
+  const archivePath = path.join(instanceDir, 'runtime', isWin ? `temurin-${minMajor}-jre.zip` : `temurin-${minMajor}-jre.tar.gz`);
   const downloadUrl = isWin
-    ? 'https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk'
-    : `https://api.adoptium.net/v3/binary/latest/17/ga/mac/${macArch}/jre/hotspot/normal/eclipse?project=jdk`;
+    ? `https://api.adoptium.net/v3/binary/latest/${minMajor}/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk`
+    : `https://api.adoptium.net/v3/binary/latest/${minMajor}/ga/mac/${macArch}/jre/hotspot/normal/eclipse?project=jdk`;
 
-  onLog?.('[Java] ไม่พบ Java 17 ในเครื่อง — กำลังดาวน์โหลด Java 17 (Eclipse Temurin) ให้อัตโนมัติ (ทำแค่ครั้งแรกครั้งเดียว)...');
-  onProgress?.({ stage: 'java', percent: 5, text: 'กำลังดาวน์โหลด Java 17 อัตโนมัติ...' });
+  onLog?.(`[Java] ไม่พบ Java ${minMajor} ในเครื่อง — กำลังดาวน์โหลด Java ${minMajor} (Eclipse Temurin) ให้อัตโนมัติ (ทำแค่ครั้งแรกครั้งเดียว)...`);
+  onProgress?.({ stage: 'java', percent: 5, text: `กำลังดาวน์โหลด Java ${minMajor} อัตโนมัติ...` });
 
   let lastPct = -1;
   await downloadFile(downloadUrl, archivePath, 0, (received, total) => {
@@ -221,17 +232,17 @@ async function ensureJava17({ customJavaPath, instanceDir, onLog, onProgress }) 
       lastPct = pct;
       const mbDone = (received / (1024 * 1024)).toFixed(1);
       const mbTotal = total > 0 ? (total / (1024 * 1024)).toFixed(1) : '?';
-      onProgress?.({ stage: 'java', percent: pct, text: `กำลังดาวน์โหลด Java 17 (${mbDone}/${mbTotal} MB)...` });
+      onProgress?.({ stage: 'java', percent: pct, text: `กำลังดาวน์โหลด Java ${minMajor} (${mbDone}/${mbTotal} MB)...` });
     }
   });
 
   if (isWin && !isValidZip(archivePath)) {
     try { fs.unlinkSync(archivePath); } catch (_) {}
-    throw new Error('ไฟล์ Java 17 ที่ดาวน์โหลดมาไม่สมบูรณ์ กรุณากดเข้าเกมใหม่อีกครั้ง');
+    throw new Error(`ไฟล์ Java ${minMajor} ที่ดาวน์โหลดมาไม่สมบูรณ์ กรุณากดเข้าเกมใหม่อีกครั้ง`);
   }
 
-  onLog?.('[Java] ดาวน์โหลดเสร็จแล้ว กำลังติดตั้ง Java 17 ลงในโฟลเดอร์รันเชอร์...');
-  onProgress?.({ stage: 'java', percent: 85, text: 'กำลังแตกไฟล์และติดตั้ง Java 17...' });
+  onLog?.(`[Java] ดาวน์โหลดเสร็จแล้ว กำลังติดตั้ง Java ${minMajor} ลงในโฟลเดอร์รันเชอร์...`);
+  onProgress?.({ stage: 'java', percent: 85, text: `กำลังแตกไฟล์และติดตั้ง Java ${minMajor}...` });
 
   if (fs.existsSync(runtimeDir)) {
     fs.rmSync(runtimeDir, { recursive: true, force: true });
@@ -245,15 +256,28 @@ async function ensureJava17({ customJavaPath, instanceDir, onLog, onProgress }) 
 
   const installedBin = findJavawRecursive(runtimeDir, 4);
   if (!installedBin) {
-    throw new Error('ติดตั้ง Java 17 อัตโนมัติไม่สำเร็จ (ไม่พบไฟล์ Java หลังแตกไฟล์)');
+    throw new Error(`ติดตั้ง Java ${minMajor} อัตโนมัติไม่สำเร็จ (ไม่พบไฟล์ Java หลังแตกไฟล์)`);
   }
   if (isMac) {
     try { fs.chmodSync(installedBin, 0o755); } catch (_) {}
   }
 
-  onLog?.(`[Java] ติดตั้ง Java 17 อัตโนมัติสำเร็จ: ${installedBin}`);
-  onProgress?.({ stage: 'java', percent: 100, text: 'ติดตั้ง Java 17 สำเร็จแล้ว' });
+  onLog?.(`[Java] ติดตั้ง Java ${minMajor} อัตโนมัติสำเร็จ: ${installedBin}`);
+  onProgress?.({ stage: 'java', percent: 100, text: `ติดตั้ง Java ${minMajor} สำเร็จแล้ว` });
   return installedBin;
 }
 
-module.exports = { ensureJava17 };
+/** Backward-compatible wrapper (Avasan / Forge 1.20.1). */
+function ensureJava17(opts) {
+  return ensureJava({ ...opts, minMajor: 17 });
+}
+
+/** Java major a Minecraft version needs: 1.20.5+ → 21, 1.17–1.20.4 → 17, older → 8. */
+function requiredJavaMajor(mcVersion) {
+  const [, minor = 0, patch = 0] = String(mcVersion || '').split('.').map((n) => parseInt(n, 10) || 0);
+  if (minor > 20 || (minor === 20 && patch >= 5)) return 21;
+  if (minor >= 17) return 17;
+  return 8;
+}
+
+module.exports = { ensureJava, ensureJava17, requiredJavaMajor, getJavaMajorVersion };

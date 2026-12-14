@@ -41,5 +41,25 @@
     "discordUrl": "https://discord.gg/4eHpD9abC",
     "websiteUrl": "https://github.com/NightTan/Axeon",
     "rulesText": "กฎเซิร์ฟเวอร์ AVASAN — AXEON SS2:\n1. ห้ามใช้โปรแกรมช่วยเล่น (Hack/X-Ray)\n2. เคารพผู้เล่นอื่นและแอดมิน\n3. ห้ามป่วนหรือทำลายสิ่งก่อสร้างของผู้อื่น"
-  }
+  },
+  "instances": [
+    {
+      "id": "wikrit",
+      "name": "WIKRIT",
+      "shortName": "Wikrit",
+      "subtitle": "Private • NeoForge 1.21.1",
+      "minecraftVersion": "1.21.1",
+      "modLoader": "neoforge",
+      "modLoaderVersion": "latest",
+      "manifestUrl": "https://github.com/NightTan/Axeon/releases/download/mods-wikrit/manifest.json",
+      "serverIp": "",
+      "serverPort": 25565,
+      "autoJoinServer": false,
+      "gameWindowTitle": "Wikrit",
+      "restricted": true,
+      "monogram": "W",
+      "accent": "#A78BFA",
+      "logo": ""
+    }
+  ]
 }

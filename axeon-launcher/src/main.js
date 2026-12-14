@@ -23,8 +23,8 @@ const { prepareModLoader } = require('./loaderInstaller');
 const { pingMinecraftServer } = require('./serverPing');
 const { DiscordRpcClient } = require('./discordRpc');
 const { startGameTitleWatcher } = require('./windowTitleWatcher');
-const { ensureJava17 } = require('./javaManager');
-const { getTotalBytesReceived, addReceivedBytes, makeAbortError } = require('./httpUtil');
+const { ensureJava, requiredJavaMajor } = require('./javaManager');
+const { getTotalBytesReceived, addReceivedBytes, makeAbortError, fetchJson } = require('./httpUtil');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -213,7 +213,9 @@ function clearAuthSession() {
 // Keybind / options backup
 // ---------------------------------------------------------------------------
 function getOptionsBackupDir() {
-  return path.join(app.getPath('userData'), 'options-backup');
+  // Each instance keeps its own keybinds (1.21 options don't belong in 1.20.1)
+  const id = getActiveInstanceId();
+  return path.join(app.getPath('userData'), id === DEFAULT_INSTANCE_ID ? 'options-backup' : `options-backup-${id}`);
 }
 
 const OPTION_FILES = [
@@ -448,6 +450,175 @@ function loadAppConfig() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Instances — "avasan" is the original single instance (top-level config +
+// the existing instance folder, untouched). Others come from config.instances
+// and live in userData/instances/<id>. The Dev Publisher can override version /
+// server per instance through manifest.instance, and restrict who may play
+// through manifest.access.allowedPlayers.
+// ---------------------------------------------------------------------------
+const DEFAULT_INSTANCE_ID = 'avasan';
+const INSTANCE_FIELDS = ['instanceDir', 'manifestUrl', 'serverIp', 'serverPort', 'minecraftVersion', 'modLoader', 'modLoaderVersion', 'autoJoinServer'];
+const REMOTE_INSTANCE_FIELDS = ['minecraftVersion', 'modLoader', 'modLoaderVersion', 'serverIp', 'serverPort', 'autoJoinServer', 'name', 'subtitle'];
+
+function getInstanceDefs() {
+  const cfg = loadAppConfig();
+  const base = {
+    id: DEFAULT_INSTANCE_ID,
+    name: cfg.serverName || 'AVASAN — AXEON SS2',
+    shortName: 'Avasan',
+    subtitle: cfg.seasonLabel || '',
+    minecraftVersion: cfg.minecraftVersion || '1.20.1',
+    modLoader: cfg.modLoader || 'forge',
+    modLoaderVersion: cfg.modLoaderVersion || '47.4.10',
+    manifestUrl: cfg.manifestUrl || '',
+    serverIp: cfg.serverIp || '',
+    serverPort: cfg.serverPort || 25565,
+    autoJoinServer: cfg.autoJoinServer !== false,
+    gameWindowTitle: cfg.gameWindowTitle || 'Avasan Project',
+    restricted: false,
+    monogram: 'A',
+    accent: '#2DD4BF',
+    logo: 'assets/logo.png'
+  };
+  const extra = (Array.isArray(cfg.instances) ? cfg.instances : [])
+    .filter((i) => i && typeof i.id === 'string' && /^[a-z0-9-]{2,32}$/.test(i.id) && i.id !== DEFAULT_INSTANCE_ID)
+    .map((i) => ({
+      shortName: i.name,
+      subtitle: '',
+      modLoader: 'forge',
+      modLoaderVersion: 'latest',
+      serverPort: 25565,
+      autoJoinServer: false,
+      restricted: false,
+      monogram: String(i.name || i.id).charAt(0).toUpperCase(),
+      accent: '#A78BFA',
+      logo: '',
+      ...i
+    }));
+  return [base, ...extra];
+}
+
+function readRawSettingsFile() {
+  try {
+    return JSON.parse(fs.readFileSync(getSettingsPath(), 'utf8'));
+  } catch (_) {
+    return {};
+  }
+}
+
+function getActiveInstanceId() {
+  const id = readRawSettingsFile().activeInstance;
+  return getInstanceDefs().some((d) => d.id === id) ? id : DEFAULT_INSTANCE_ID;
+}
+
+/** Instance definition with the publisher's remote overrides applied. */
+function getInstance(id = getActiveInstanceId()) {
+  const def = getInstanceDefs().find((d) => d.id === id) || getInstanceDefs()[0];
+  const remote = readRawSettingsFile().instanceRemote?.[def.id]?.instance || null;
+  const out = { ...def };
+  if (remote && typeof remote === 'object') {
+    for (const k of REMOTE_INSTANCE_FIELDS) {
+      if (remote[k] !== undefined && remote[k] !== null && remote[k] !== '') out[k] = remote[k];
+    }
+  }
+  out.instanceDir = def.id === DEFAULT_INSTANCE_ID ? null : path.join(app.getPath('userData'), 'instances', def.id);
+  return out;
+}
+
+function getInstanceAccess(id) {
+  return readRawSettingsFile().instanceRemote?.[id]?.access || null;
+}
+
+/** Can the signed-in account play this instance? */
+function checkInstanceAccess(inst, auth = currentAuth) {
+  if (!inst.restricted) return { allowed: true };
+  if (!auth) return { allowed: false, code: 'login', reason: 'เข้าสู่ระบบก่อน' };
+  if (auth.type !== 'microsoft') {
+    return { allowed: false, code: 'microsoft', reason: `${inst.shortName || inst.name} เป็นเซิร์ฟเวอร์ส่วนตัว — ต้องเข้าสู่ระบบด้วย Microsoft` };
+  }
+  const access = getInstanceAccess(inst.id);
+  const list = Array.isArray(access?.allowedPlayers) ? access.allowedPlayers : null;
+  if (!list) {
+    return { allowed: false, code: 'unknown', reason: 'ยังโหลดรายชื่อผู้เล่นที่มีสิทธิ์ไม่ได้ (ต้องต่ออินเทอร์เน็ต หรือผู้พัฒนายังไม่ได้เผยแพร่แพ็ก)' };
+  }
+  const name = String(auth.name || '').toLowerCase();
+  const uuid = String(auth.uuid || '').replace(/-/g, '').toLowerCase();
+  const ok = list.some((p) => {
+    const v = String(p || '').trim().toLowerCase().replace(/-/g, '');
+    return v && (v === name || v === uuid);
+  });
+  return ok
+    ? { allowed: true }
+    : { allowed: false, code: 'denied', reason: `บัญชี ${auth.name} ไม่มีสิทธิ์เข้า ${inst.shortName || inst.name} — ติดต่อผู้ดูแลเพื่อขอสิทธิ์` };
+}
+
+function saveInstanceRemote(id, patch) {
+  const raw = readRawSettingsFile();
+  const all = raw.instanceRemote && typeof raw.instanceRemote === 'object' ? raw.instanceRemote : {};
+  all[id] = { ...(all[id] || {}), ...patch, updatedAt: Date.now() };
+  raw.instanceRemote = all;
+  fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
+  fs.writeFileSync(getSettingsPath(), JSON.stringify(raw, null, 2), 'utf8');
+}
+
+/** Stores access / instance / discord fields from a manifest for the given instance. */
+function storeInstanceManifestMeta(id, manifest) {
+  if (!manifest || typeof manifest !== 'object') return;
+  const patch = {};
+  if (manifest.access && typeof manifest.access === 'object') {
+    patch.access = {
+      allowedPlayers: (Array.isArray(manifest.access.allowedPlayers) ? manifest.access.allowedPlayers : [])
+        .map((p) => String(p || '').trim())
+        .filter(Boolean)
+        .slice(0, 500)
+    };
+  }
+  if (manifest.instance && typeof manifest.instance === 'object') {
+    const inst = {};
+    for (const k of REMOTE_INSTANCE_FIELDS) if (manifest.instance[k] !== undefined) inst[k] = manifest.instance[k];
+    patch.instance = inst;
+  }
+  if (manifest.discordRpc && typeof manifest.discordRpc === 'object' && id !== DEFAULT_INSTANCE_ID) {
+    patch.discordRpc = manifest.discordRpc;
+  }
+  if (Object.keys(patch).length) saveInstanceRemote(id, patch);
+}
+
+/** Fetches the instance manifest just for its metadata (access list etc). */
+async function refreshInstanceMeta(id) {
+  const inst = getInstance(id);
+  if (!inst.manifestUrl) return { ok: false, error: 'no manifest' };
+  try {
+    const manifest = await fetchJson(inst.manifestUrl, { timeoutMs: 15000 });
+    storeInstanceManifestMeta(id, manifest);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: /404/.test(String(err.message)) ? 'ผู้พัฒนายังไม่ได้เผยแพร่แพ็กของเซิร์ฟเวอร์นี้' : err.message };
+  }
+}
+
+function publicInstanceInfo(inst) {
+  const access = checkInstanceAccess(inst);
+  return {
+    id: inst.id,
+    name: inst.name,
+    shortName: inst.shortName || inst.name,
+    subtitle: inst.subtitle || '',
+    minecraftVersion: inst.minecraftVersion,
+    modLoader: inst.modLoader,
+    modLoaderVersion: inst.modLoaderVersion,
+    serverIp: inst.serverIp,
+    restricted: Boolean(inst.restricted),
+    monogram: inst.monogram,
+    accent: inst.accent,
+    logo: inst.logo || '',
+    allowed: access.allowed,
+    accessReason: access.reason || '',
+    accessCode: access.code || ''
+  };
+}
+
 function getSettingsPath() {
   return path.join(app.getPath('userData'), 'launcher-settings.json');
 }
@@ -500,7 +671,7 @@ function sanitizeSettings(obj) {
   return out;
 }
 
-function loadSettings() {
+function loadBaseSettings() {
   const cfg = loadAppConfig();
   const cfgVer = cfg.configVersion || 1;
   const defaults = {
@@ -554,8 +725,34 @@ function loadSettings() {
   }
 }
 
+/** Global settings + the active instance's folder / manifest / versions / server. */
+function loadSettings() {
+  const base = loadBaseSettings();
+  const inst = getInstance(base.activeInstance);
+  base.activeInstance = inst.id;
+  if (inst.id === DEFAULT_INSTANCE_ID) return base;
+  return {
+    ...base,
+    instanceDir: inst.instanceDir,
+    manifestUrl: inst.manifestUrl,
+    serverIp: inst.serverIp || '',
+    serverPort: inst.serverPort || 25565,
+    minecraftVersion: inst.minecraftVersion,
+    modLoader: inst.modLoader,
+    modLoaderVersion: inst.modLoaderVersion,
+    autoJoinServer: Boolean(inst.autoJoinServer && inst.serverIp)
+  };
+}
+
 function saveSettings(next) {
-  const merged = sanitizeSettings({ ...loadSettings(), ...(next || {}) });
+  const patch = { ...(next || {}) };
+  // Instance fields of a non-default instance come from its definition — never
+  // write them over Avasan's saved values.
+  if (getActiveInstanceId() !== DEFAULT_INSTANCE_ID || (patch.activeInstance && patch.activeInstance !== DEFAULT_INSTANCE_ID)) {
+    for (const k of INSTANCE_FIELDS) delete patch[k];
+  }
+  const raw = readRawSettingsFile();
+  const merged = sanitizeSettings({ ...loadBaseSettings(), instanceRemote: raw.instanceRemote, ...patch });
   fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
   fs.writeFileSync(getSettingsPath(), JSON.stringify(merged, null, 2), 'utf8');
   return merged;
@@ -764,6 +961,13 @@ function getEffectiveDiscordConfig(remoteOverride = null) {
   };
   applyRemote(cachedRemote);
   applyRemote(remoteOverride);
+  const activeId = getActiveInstanceId();
+  if (activeId !== DEFAULT_INSTANCE_ID) {
+    const inst = getInstance(activeId);
+    base.largeImageText = inst.name || base.largeImageText;
+    base.inGameState = `Playing ${inst.shortName || inst.name}`;
+    applyRemote(s.instanceRemote?.[activeId]?.discordRpc || null);
+  }
   return base;
 }
 
@@ -1122,6 +1326,12 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   setupAutoUpdater();
+  // Keep private instances' player lists fresh in the background
+  setTimeout(() => {
+    for (const def of getInstanceDefs().filter((d) => d.restricted)) {
+      refreshInstanceMeta(def.id).then(() => sendToRenderer('instance:changed', publicInstanceInfo(getInstance(def.id))));
+    }
+  }, 1500);
   const cfg = loadAppConfig();
   if (cfg.gameWindowTitle && mainWindow) {
     mainWindow.setTitle(cfg.gameWindowTitle);
@@ -1322,6 +1532,35 @@ ipcMain.handle('folder:open-mods', async () => {
   return true;
 });
 
+// ---------------------------------------------------------------------------
+// Instances IPC
+// ---------------------------------------------------------------------------
+ipcMain.handle('instance:list', () => ({
+  activeId: getActiveInstanceId(),
+  instances: getInstanceDefs().map((d) => publicInstanceInfo(getInstance(d.id)))
+}));
+
+ipcMain.handle('instance:switch', async (_e, id) => {
+  if (!getInstanceDefs().some((d) => d.id === id)) return { ok: false, error: 'ไม่พบเซิร์ฟเวอร์นี้' };
+  if (isLaunching || gameRunning) return { ok: false, error: 'ปิดเกมก่อนแล้วค่อยสลับเซิร์ฟเวอร์' };
+  if (activeSync) return { ok: false, error: 'กำลังซิงก์มอดอยู่ รอให้เสร็จก่อน' };
+  saveSettings({ activeInstance: id });
+  lastModSyncAt = 0;
+  const inst = getInstance(id);
+  if (inst.instanceDir) fs.mkdirSync(inst.instanceDir, { recursive: true });
+  if (discordRpc) discordRpc.updateConfig(getEffectiveDiscordConfig());
+  sendLog(`[Instance] สลับไปที่ ${inst.name} (Minecraft ${inst.minecraftVersion} • ${inst.modLoader})`);
+  if (inst.restricted) {
+    refreshInstanceMeta(id).then(() => sendToRenderer('instance:changed', publicInstanceInfo(getInstance(id))));
+  }
+  return { ok: true, instance: publicInstanceInfo(inst), settings: loadSettings() };
+});
+
+ipcMain.handle('instance:refresh', async (_e, id = getActiveInstanceId()) => {
+  const res = await refreshInstanceMeta(id);
+  return { ...res, instance: publicInstanceInfo(getInstance(id)) };
+});
+
 ipcMain.handle('server:ping', async (_e, { host, port }) => {
   return pingMinecraftServer(host, port);
 });
@@ -1480,8 +1719,30 @@ ipcMain.handle('mods:list-local', () => {
     });
 });
 
-function applyRemoteMeta(res) {
+/** Throws if the signed-in account may not play the active instance. Refreshes the list first. */
+async function assertInstanceAccess() {
+  const inst = getInstance();
+  if (!inst.restricted) return;
+  const refreshed = await refreshInstanceMeta(inst.id);
+  const check = checkInstanceAccess(getInstance(inst.id));
+  sendToRenderer('instance:changed', publicInstanceInfo(getInstance(inst.id)));
+  if (!check.allowed) {
+    if (check.code === 'unknown' && !refreshed.ok) throw new Error(refreshed.error || check.reason);
+    throw new Error(check.reason);
+  }
+}
+
+function applyRemoteMeta(res, instanceId = getActiveInstanceId()) {
   if (!res) return;
+  if (res.manifestMeta) {
+    storeInstanceManifestMeta(instanceId, res.manifestMeta);
+    sendToRenderer('instance:changed', publicInstanceInfo(getInstance(instanceId)));
+  }
+  if (instanceId !== DEFAULT_INSTANCE_ID) {
+    // Discord presence of a non-default instance comes from its own manifest
+    if (discordRpc) discordRpc.updateConfig(getEffectiveDiscordConfig());
+    res = { ...res, remoteDiscordRpc: null };
+  }
   if (res.remoteDiscordRpc && discordRpc) {
     saveSettings({ remoteDiscordRpc: res.remoteDiscordRpc });
     discordRpc.updateConfig(getEffectiveDiscordConfig(res.remoteDiscordRpc));
@@ -1498,6 +1759,7 @@ function applyRemoteMeta(res) {
 /** De-duplicated mod sync: a manual sync and a launch never write the same files concurrently. */
 function runModSync(settings, signal = null) {
   if (activeSync) return activeSync;
+  const syncInstanceId = getActiveInstanceId();
   fs.mkdirSync(settings.instanceDir, { recursive: true });
   startSpeedSampler();
   activeSync = syncFromManifest({
@@ -1509,7 +1771,7 @@ function runModSync(settings, signal = null) {
   })
     .then((res) => {
       if (!res.skipped) lastModSyncAt = Date.now();
-      applyRemoteMeta(res);
+      applyRemoteMeta(res, syncInstanceId);
       return res;
     })
     .finally(() => {
@@ -1523,6 +1785,7 @@ ipcMain.handle('mods:sync', async () => {
   if (isLaunching) return { ok: false, error: 'กำลังเปิดเกมอยู่ ซิงก์ให้แล้วระหว่างเปิดเกม' };
   const settings = loadSettings();
   try {
+    await assertInstanceAccess();
     const res = await runModSync(settings);
     return { ok: true, ...res };
   } catch (err) {
@@ -1683,6 +1946,14 @@ ipcMain.handle('game:launch', async () => {
   startSpeedSampler();
 
   try {
+    // Step 0: private instance — check the player list before downloading anything
+    if (getInstance().restricted) {
+      sendProgress({ stage: 'sync', percent: 0, text: 'กำลังตรวจสิทธิ์ผู้เล่น...' });
+      await assertInstanceAccess();
+      sendLog(`[Access] ${currentAuth.name} มีสิทธิ์เข้า ${getInstance().shortName} ✓`);
+    }
+    checkCancelled(ctx);
+
     // Step 1: Sync
     sendProgress({ stage: 'sync', percent: 0, text: 'กำลังตรวจสอบมอด...' });
     if (activeSync) {
@@ -1707,18 +1978,21 @@ ipcMain.handle('game:launch', async () => {
     }
 
     // Step 2: Java
-    sendProgress({ stage: 'java', percent: 0, text: 'กำลังตรวจสอบ Java 17...' });
-    const resolvedJava = await ensureJava17({
+    const javaMajor = requiredJavaMajor(settings.minecraftVersion);
+    sendProgress({ stage: 'java', percent: 0, text: `กำลังตรวจสอบ Java ${javaMajor}...` });
+    const resolvedJava = await ensureJava({
       customJavaPath: settings.javaPath,
       instanceDir: settings.instanceDir,
+      minMajor: javaMajor,
       onLog: sendLog,
       onProgress: sendProgress
     });
-    sendProgress({ stage: 'java', percent: 100, text: 'Java 17 พร้อมแล้ว' });
+    sendProgress({ stage: 'java', percent: 100, text: `Java ${javaMajor} พร้อมแล้ว` });
     checkCancelled(ctx);
 
     // Step 3: Forge
-    sendProgress({ stage: 'loader', percent: 0, text: 'กำลังตรวจสอบ Forge...' });
+    const loaderLabel = { forge: 'Forge', neoforge: 'NeoForge', fabric: 'Fabric' }[String(settings.modLoader).toLowerCase()] || settings.modLoader;
+    sendProgress({ stage: 'loader', percent: 0, text: `กำลังตรวจสอบ ${loaderLabel}...` });
     const loaderInfo = await prepareModLoader({
       modLoader: settings.modLoader,
       mcVersion: settings.minecraftVersion,
@@ -1728,7 +2002,7 @@ ipcMain.handle('game:launch', async () => {
       onLog: sendLog,
       onProgress: sendProgress
     });
-    sendProgress({ stage: 'loader', percent: 100, text: 'Forge พร้อมแล้ว' });
+    sendProgress({ stage: 'loader', percent: 100, text: `${loaderLabel} พร้อมแล้ว` });
     checkCancelled(ctx);
 
     // Step 4: Launch
@@ -1813,7 +2087,7 @@ ipcMain.handle('game:launch', async () => {
         sendGameState('running');
         discordRpc?.setMode('game');
         if (titleWatcher) titleWatcher.stop();
-        titleWatcher = startGameTitleWatcher(cfg.gameWindowTitle || 'Avasan Project', {
+        titleWatcher = startGameTitleWatcher(getInstance().gameWindowTitle || cfg.gameWindowTitle || 'Avasan Project', {
           pid: ctx.child ? ctx.child.pid : 0,
           onDone: (result) => {
             titleWatcher = null;

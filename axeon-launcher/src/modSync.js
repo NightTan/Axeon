@@ -324,7 +324,8 @@ async function syncFromManifest({ manifestUrl, instanceDir, onProgress, onLog, s
     remoteNews: Array.isArray(manifest.news) ? manifest.news : null,
     remoteDiscordRpc: manifest.discordRpc && typeof manifest.discordRpc === 'object' ? manifest.discordRpc : null,
     maintenance: manifest.maintenance || null,
-    remoteLauncher: manifest.launcher && typeof manifest.launcher === 'object' ? manifest.launcher : null
+    remoteLauncher: manifest.launcher && typeof manifest.launcher === 'object' ? manifest.launcher : null,
+    manifestMeta: { access: manifest.access || null, instance: manifest.instance || null, discordRpc: manifest.discordRpc || null }
   };
 }
 

@@ -210,3 +210,13 @@
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+.play-cta.state-ready.state-locked,
+.play-cta.state-ready.state-locked:hover {
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+  border: 1px solid rgba(167, 139, 250, 0.4);
+  filter: none;
+  transform: none;
+  cursor: not-allowed;
+  box-shadow: none;
+}

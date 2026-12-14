@@ -254,13 +254,114 @@ function setPlayButtonState(state) {
     $('btnCancelLaunch').classList.add('hidden');
     setSpeed(0, false);
   } else {
-    btn.disabled = false;
+    const locked = activeInstance && activeInstance.restricted && !activeInstance.allowed && activeInstance.accessCode !== 'login';
+    btn.disabled = Boolean(locked);
     btn.classList.add('state-ready');
-    icon.textContent = '▶';
-    label.textContent = 'เข้าสู่เกม';
+    btn.classList.toggle('state-locked', Boolean(locked));
+    icon.textContent = locked ? '🔒' : '▶';
+    label.textContent = locked ? 'ไม่มีสิทธิ์เข้า' : 'เข้าสู่เกม';
+    btn.title = locked ? activeInstance.accessReason : '';
     $('btnCancelLaunch').classList.add('hidden');
     setSpeed(0, false);
   }
+  renderInstanceSwitcher();
+}
+
+// ---------------------------------------------------------------------------
+// Instances (Avasan / Wikrit / ...)
+// ---------------------------------------------------------------------------
+let instances = [];
+let activeInstance = null;
+
+function renderInstanceSwitcher() {
+  const wrap = $('instanceSwitcher');
+  if (!wrap) return;
+  wrap.classList.toggle('hidden', instances.length < 2);
+  const busy = launchState !== 'idle';
+  wrap.innerHTML = instances
+    .map((i) => {
+      const icon = i.logo
+        ? `<img src="${escapeHtml(i.logo)}" alt="" />`
+        : escapeHtml(i.monogram || i.shortName.charAt(0));
+      const lock = i.restricted ? `<span class="inst-lock" title="${escapeHtml(i.allowed ? 'คุณมีสิทธิ์เข้า' : i.accessReason)}">${i.allowed ? '🔓' : '🔒'}</span>` : '';
+      return `<button class="inst-tab${activeInstance && i.id === activeInstance.id ? ' active' : ''}" role="tab" data-id="${escapeHtml(i.id)}" style="--inst-accent:${escapeHtml(i.accent || '#2DD4BF')}" ${busy ? 'disabled' : ''}>
+        <span class="inst-icon">${icon}</span>
+        <span class="inst-meta"><span>${escapeHtml(i.shortName)}${lock}</span><small>MC ${escapeHtml(i.minecraftVersion)} • ${escapeHtml(loaderName(i.modLoader))}</small></span>
+      </button>`;
+    })
+    .join('');
+}
+
+function javaMajorFor(mc) {
+  const [, minor = 0, patch = 0] = String(mc || '').split('.').map(Number);
+  if (minor > 20 || (minor === 20 && patch >= 5)) return 21;
+  return minor >= 17 ? 17 : 8;
+}
+
+function loaderName(id) {
+  return { forge: 'Forge', neoforge: 'NeoForge', fabric: 'Fabric' }[String(id || '').toLowerCase()] || id || '';
+}
+
+function applyInstanceToHero() {
+  const i = activeInstance;
+  if (!i) return;
+  const isDefault = i.id === 'avasan';
+  const hero = document.querySelector('.hero-banner');
+  hero?.style.setProperty('--inst-accent', i.accent || '#2DD4BF');
+  $('serverTitle').textContent = i.name;
+  $('heroSeason').textContent = i.subtitle || (isDefault ? appConfig.seasonLabel || '' : '');
+  $('tbTitle').textContent = isDefault ? appConfig.gameWindowTitle || 'Avasan Project' : i.shortName;
+  const useImg = Boolean(i.logo);
+  $('heroLogo').classList.toggle('hidden', !useImg);
+  if (useImg) $('heroLogo').src = i.logo;
+  $('heroMonogram').classList.toggle('hidden', useImg);
+  $('heroMonogram').textContent = i.monogram || i.shortName.charAt(0);
+  $('heroEmblem').classList.toggle('monogram', !useImg);
+  $('heroBadge').textContent = isDefault ? 'SS2' : { neoforge: 'NEO', forge: 'FORGE', fabric: 'FABRIC' }[i.modLoader] || 'MC';
+  $('lbLoaderName').textContent = loaderName(i.modLoader) || 'Loader';
+  $('sbJava').textContent = settings.javaPath ? 'Java กำหนดเอง' : `Java ${javaMajorFor(i.minecraftVersion)} อัตโนมัติ`;
+  $('heroLockPill').classList.toggle('hidden', !i.restricted);
+  const note = $('heroAccessNote');
+  note.classList.toggle('hidden', !i.restricted);
+  note.classList.toggle('ok', Boolean(i.allowed));
+  note.textContent = i.allowed ? 'คุณอยู่ในรายชื่อผู้เล่นที่มีสิทธิ์ ✓' : i.accessReason || '';
+  $('heroEventCard').classList.toggle('hidden', !isDefault || !appConfig.nextEvent || appConfig.nextEvent.enabled === false);
+  $('btnCopyIp').classList.toggle('hidden', !settings.serverIp);
+  if (launchState === 'idle') setPlayButtonState('ready');
+}
+
+async function refreshInstancesUI() {
+  try {
+    const res = await api.listInstances();
+    instances = res.instances || [];
+    activeInstance = instances.find((i) => i.id === res.activeId) || instances[0] || null;
+    renderInstanceSwitcher();
+    applyInstanceToHero();
+  } catch (_) {}
+}
+
+async function switchInstance(id) {
+  if (!id || (activeInstance && id === activeInstance.id)) return;
+  const res = await api.switchInstance(id);
+  if (!res.ok) {
+    showToast(res.error);
+    return;
+  }
+  settings = res.settings;
+  activeInstance = res.instance;
+  instances = instances.map((i) => (i.id === res.instance.id ? res.instance : i));
+  renderInstanceSwitcher();
+  applyInstanceToHero();
+  updateHeroBadges();
+  $('modpackMeta').textContent = 'ยังไม่ได้ซิงก์ในรอบนี้';
+  $('heroPackPill').textContent = 'Modpack พร้อมซิงก์';
+  pingHistory = [];
+  renderPingBars();
+  setLaunchStep(0);
+  setProgressBar(0);
+  renderNews(activeInstance.id === 'avasan' ? appConfig.news : []);
+  refreshPing();
+  showToast(`สลับไปที่ ${res.instance.shortName}`);
 }
 
 function handleProgress(p) {
@@ -385,7 +486,10 @@ function updateHeroBadges() {
   $('sbServer').textContent = `เซิร์ฟเวอร์: ${settings.serverIp}`;
   $('versionPill').textContent = `MC ${settings.minecraftVersion}`;
   const loaderLabel = (settings.modLoader || 'forge').replace(/^./, (c) => c.toUpperCase());
-  $('loaderPill').textContent = `${loaderLabel} ${settings.modLoaderVersion || '47.4.10'}`;
+  const lv = settings.modLoaderVersion && settings.modLoaderVersion !== 'latest' ? settings.modLoaderVersion : 'ล่าสุด';
+  $('loaderPill').textContent = `${loaderName(settings.modLoader) || loaderLabel} ${lv}`;
+  $('serverAddressText').textContent = settings.serverIp ? `${settings.serverIp}:${settings.serverPort}` : '-';
+  $('sbServer').textContent = settings.serverIp ? `เซิร์ฟเวอร์: ${settings.serverIp}` : 'เซิร์ฟเวอร์: - (ไม่ auto-join)';
 }
 
 function setupEventCountdown() {
@@ -443,6 +547,7 @@ function renderProfile(profile) {
   $('skinPlayerName').textContent = profile.name;
   if (customHdSkinUrl) skinViewer?.loadTextureUrl(customHdSkinUrl);
   else skinViewer?.loadPlayer(profile.name);
+  refreshInstancesUI();
 }
 
 function renderPingBars() {
@@ -487,6 +592,19 @@ function renderOnlinePlayers(totalOnline, sample) {
 
 async function refreshPing() {
   if (pingInFlight) return;
+  if (!settings.serverIp) {
+    $('statusDot').classList.remove('online');
+    $('statusText').textContent = 'ไม่มีเซิร์ฟเวอร์';
+    $('tbPingText').textContent = 'เล่นแบบเลือกเอง';
+    $('playersText').textContent = '-';
+    $('serverHealthTag').textContent = 'ยังไม่ตั้ง IP';
+    $('cardStatusVal').textContent = 'ไม่มี IP';
+    $('cardStatusVal').style.color = 'var(--text-dim)';
+    $('cardPingVal').textContent = '- ms';
+    $('cardPlayersVal').textContent = '-';
+    renderOnlinePlayers(0, []);
+    return;
+  }
   pingInFlight = true;
   lastPingAt = Date.now();
   let res;
@@ -725,7 +843,7 @@ function applySettingsToForm() {
   $('chkDisableHwAccel').checked = Boolean(settings.disableHwAccel);
   setRadio('perfPreset', settings.perfPreset || 'balanced');
   setRadio('onGameLaunch', settings.onGameLaunch || 'tray');
-  $('sbJava').textContent = settings.javaPath ? 'Java กำหนดเอง' : 'Java 17 อัตโนมัติ';
+  $('sbJava').textContent = settings.javaPath ? 'Java กำหนดเอง' : `Java ${javaMajorFor(settings.minecraftVersion)} อัตโนมัติ`;
 }
 
 function updateHwAccelNotice() {
@@ -938,6 +1056,17 @@ async function init() {
   applySettingsToForm();
 
   updateHeroBadges();
+  $('instanceSwitcher').addEventListener('click', (e) => {
+    const b = e.target.closest('.inst-tab');
+    if (b && !b.disabled) switchInstance(b.dataset.id);
+  });
+  unsubscribers.push(api.onInstanceChanged((info) => {
+    instances = instances.map((i) => (i.id === info.id ? info : i));
+    if (activeInstance && info.id === activeInstance.id) activeInstance = info;
+    renderInstanceSwitcher();
+    applyInstanceToHero();
+  }));
+  await refreshInstancesUI();
   updateRamSelectors();
   setupEventCountdown();
   renderNews(appConfig.news);

@@ -20,7 +20,7 @@
     <div class="tb-left">
       <img src="assets/logo.png" class="tb-logo" alt="Avasan" />
       <span id="tbTitle" class="tb-name">Avasan Project</span>
-      <span id="appVerBadge" class="tb-ver">v1.9.1</span>
+      <span id="appVerBadge" class="tb-ver">v1.10.0</span>
     </div>
 
     <div class="tb-center">
@@ -96,13 +96,17 @@
     <main class="main-viewport">
       <!-- TAB: HOME (ภาพรวม) -->
       <section id="tab-home" class="tab-panel active">
+        <!-- Component: InstanceSwitcher -->
+        <div id="instanceSwitcher" class="instance-switcher hidden" role="tablist" aria-label="เลือกเซิร์ฟเวอร์"></div>
+
         <!-- Component: HeroBanner -->
         <div class="hero-banner" data-component="HeroBanner">
           <div class="hero-glow-wave"></div>
           <div class="hero-left">
-            <div class="hero-emblem">
-              <img src="assets/logo.png" alt="AVASAN" />
-              <span class="hero-ss-badge">SS2</span>
+            <div id="heroEmblem" class="hero-emblem">
+              <img id="heroLogo" src="assets/logo.png" alt="AVASAN" />
+              <span id="heroMonogram" class="hero-monogram hidden">W</span>
+              <span id="heroBadge" class="hero-ss-badge">SS2</span>
             </div>
             <div>
               <div id="heroSeason" class="hero-season">ซีซั่น 2 • AVASAN PROJECT</div>
@@ -111,7 +115,9 @@
                 <span id="versionPill" class="chip">MC 1.20.1</span>
                 <span id="loaderPill" class="chip chip-amber">Forge 47.4.10</span>
                 <span id="heroPackPill" class="chip chip-muted">Modpack พร้อมซิงก์</span>
+                <span id="heroLockPill" class="chip chip-lock hidden">🔒 ส่วนตัว</span>
               </div>
+              <div id="heroAccessNote" class="hero-access-note hidden"></div>
               <button id="btnCopyIp" class="ip-copy-btn" title="คลิกเพื่อคัดลอก IP เซิร์ฟเวอร์">
                 <code id="serverAddressText">projectaxeon.mcsv.me:25565</code>
                 <span>คัดลอก</span>
@@ -135,7 +141,7 @@
               <li class="lb-connector"></li>
               <li class="lb-step" data-step="2"><span class="lb-num">2</span><span class="lb-label">Java<small>รันไทม์</small></span></li>
               <li class="lb-connector"></li>
-              <li class="lb-step" data-step="3"><span class="lb-num">3</span><span class="lb-label">Forge<small>ตัวโหลดมอด</small></span></li>
+              <li class="lb-step" data-step="3"><span class="lb-num">3</span><span class="lb-label"><span id="lbLoaderName">Forge</span><small>ตัวโหลดมอด</small></span></li>
               <li class="lb-connector"></li>
               <li class="lb-step" data-step="4"><span class="lb-num">4</span><span class="lb-label">Launch<small>เปิดเกม</small></span></li>
             </ol>
@@ -312,7 +318,7 @@
           <!-- Java -->
           <div class="panel-card">
             <label for="inputJavaPath" class="set-title">ตำแหน่งไฟล์ Java</label>
-            <p class="muted small set-sub">เว้นว่างให้ระบบโหลด Java 17 เองอัตโนมัติ (แนะนำ)</p>
+            <p class="muted small set-sub">เว้นว่างให้ระบบโหลด Java ที่เกมต้องใช้เองอัตโนมัติ (แนะนำ)</p>
             <div class="input-row">
               <input id="inputJavaPath" type="text" placeholder="อัตโนมัติ (แนะนำ)" />
               <button id="btnBrowseJava" class="btn btn-ghost">เลือกไฟล์</button>
@@ -343,7 +349,7 @@
           </div>
 
           <div class="hidden">
-            <select id="selectLoader"><option value="forge">Forge</option><option value="fabric">Fabric</option><option value="vanilla">Vanilla</option></select>
+            <select id="selectLoader"><option value="forge">Forge</option><option value="neoforge">NeoForge</option><option value="fabric">Fabric</option><option value="vanilla">Vanilla</option></select>
             <input id="inputLoaderVersion" type="text" />
             <input id="inputMcVersion" type="text" />
             <input id="inputManifestUrl" type="text" />
@@ -422,7 +428,7 @@
     <div class="sb-right">
       <button id="sbDiscord" class="sb-link" title="สถานะการเชื่อมต่อ Discord Rich Presence (คลิกเพื่อเชื่อมต่อใหม่)">Discord: กำลังเช็ก...</button>
       <button id="btnOpenLogsBar" class="sb-link">เปิดล็อก</button>
-      <span id="sbVersion">Launcher v1.9.1 • ล่าสุด</span>
+      <span id="sbVersion">Launcher v1.10.0 • ล่าสุด</span>
     </div>
   </footer>
 
